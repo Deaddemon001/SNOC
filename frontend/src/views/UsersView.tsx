@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { Users, Plus, KeyRound, Shield, Download, Upload, Trash2, Edit2, CheckSquare } from 'lucide-react'
+import { Users, Plus, Shield, Download, Upload, Trash2, Edit2, CheckSquare } from 'lucide-react'
 import { apiFetch, apiPost } from '../api'
 import { useAuth, ALL_TABS, roleLabel } from '../context/AuthContext'
 import { StatusMessage } from '../components/shared/StatusMessage'
@@ -21,15 +21,11 @@ export const UsersView: React.FC = () => {
     assigned_ping: [] as string[]
   })
 
-  // Change Pass Form
-  const [passForm, setPassForm] = useState({ current: '', next: '', confirm: '' })
-
   // Edit User Modal
   const [editModal, setEditModal] = useState<any | null>(null)
 
   // Status messages
   const [addMsg, setAddMsg] = useState({ text: '', ok: false })
-  const [passMsg, setPassMsg] = useState({ text: '', ok: false })
   const [editMsg, setEditMsg] = useState({ text: '', ok: false })
   const [bakMsg, setBakMsg] = useState({ text: '', ok: false })
 
@@ -108,49 +104,53 @@ export const UsersView: React.FC = () => {
     }
   }
 
-  const handleChangePassword = async () => {
-    if (!passForm.next || passForm.next !== passForm.confirm) {
-      setPassMsg({ text: 'New passwords do not match.', ok: false })
+  const [backupCredentials, setBackupCredentials] = useState({ currentPassword: '', passphrase: '' })
+  const [backupBusy, setBackupBusy] = useState(false)
+
+  const handleDownloadBackup = async () => {
+    setBackupBusy(true)
+    try {
+      const backup = await apiPost('/api/backup/download', {
+        current_password: backupCredentials.currentPassword,
+        passphrase: backupCredentials.passphrase
+      })
+      const url = URL.createObjectURL(new Blob([JSON.stringify(backup)], { type: 'application/json' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'SmartNOC_backup.json'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      setBakMsg({ text: 'Encrypted backup downloaded.', ok: true })
+      setBackupCredentials({ currentPassword: '', passphrase: '' })
+    } catch (error: any) {
+      setBakMsg({ text: error.message, ok: false })
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  const handleRestoreFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file || !confirm(`Restore configuration from ${file.name}? Included settings will be replaced.`)) return
+    if (file.size > 19 * 1024 * 1024) {
+      setBakMsg({ text: 'Backup file is too large.', ok: false })
       return
     }
-    try {
-      const r = await apiPost('/api/auth/change_password', {
-        current_password: passForm.current,
-        new_password: passForm.next
-      })
-      if (r.success) {
-        setPassMsg({ text: 'Password updated successfully.', ok: true })
-        setPassForm({ current: '', next: '', confirm: '' })
-      } else {
-        setPassMsg({ text: r.error || 'Failed', ok: false })
-      }
-    } catch (e: any) {
-      setPassMsg({ text: e.message, ok: false })
-    }
-  }
-
-  const handleDownloadBackup = () => {
-    window.location.href = '/api/backup/download'
-  }
-
-  const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    if (!confirm(`Restore system configuration from ${file.name}? Current database settings will be overwritten.`)) return
-    const formData = new FormData()
-    formData.append('backup', file)
+    setBackupBusy(true)
     setBakMsg({ text: 'Restoring backup...', ok: true })
     try {
-      const r = await fetch('/api/backup/restore', { method: 'POST', body: formData, credentials: 'include' })
-      const d = await r.json()
-      if (d.success) {
-        setBakMsg({ text: 'Restore complete. Reloading data...', ok: true })
-        loadData()
-      } else {
-        setBakMsg({ text: d.error || 'Restore failed', ok: false })
-      }
-    } catch (err: any) {
-      setBakMsg({ text: err.message, ok: false })
+      const backup = JSON.parse(await file.text())
+      await apiPost('/api/backup/restore', {
+        current_password: backupCredentials.currentPassword,
+        passphrase: backupCredentials.passphrase,
+        backup
+      })
+      window.location.assign('/login')
+    } catch (error: any) {
+      setBakMsg({ text: error.message, ok: false })
+    } finally {
+      setBackupBusy(false)
     }
   }
 
@@ -311,51 +311,6 @@ export const UsersView: React.FC = () => {
           </div>
         )}
 
-        {/* Change Password */}
-        <div className="p-5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-4">
-          <h3 className="text-sm font-bold tracking-wide text-slate-100 flex items-center gap-2">
-            <KeyRound className="w-4 h-4 text-cyan-400" />
-            Change Password
-          </h3>
-          <div className="space-y-3">
-            <div>
-              <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">Current Password</label>
-              <input
-                type="password"
-                value={passForm.current}
-                onChange={e => setPassForm({ ...passForm, current: e.target.value })}
-                className="w-full px-3 py-1.5 text-xs font-mono bg-slate-950 border border-slate-800 rounded-lg text-slate-100 focus:outline-none focus:border-cyan-500"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">New Password</label>
-              <input
-                type="password"
-                value={passForm.next}
-                onChange={e => setPassForm({ ...passForm, next: e.target.value })}
-                className="w-full px-3 py-1.5 text-xs font-mono bg-slate-950 border border-slate-800 rounded-lg text-slate-100 focus:outline-none focus:border-cyan-500"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">Confirm New Password</label>
-              <input
-                type="password"
-                value={passForm.confirm}
-                onChange={e => setPassForm({ ...passForm, confirm: e.target.value })}
-                className="w-full px-3 py-1.5 text-xs font-mono bg-slate-950 border border-slate-800 rounded-lg text-slate-100 focus:outline-none focus:border-cyan-500"
-              />
-            </div>
-
-            <StatusMessage msg={passMsg.text} ok={passMsg.ok} />
-
-            <button
-              onClick={handleChangePassword}
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 uppercase tracking-wider transition-all"
-            >
-              Update Password
-            </button>
-          </div>
-        </div>
       </div>
 
       {/* ── BACKUP & RESTORE PANEL ───────────────────────────────────── */}
@@ -366,17 +321,33 @@ export const UsersView: React.FC = () => {
             System Encrypted Backup &amp; Disaster Recovery
           </h3>
           <p className="text-xs font-mono text-slate-400">
-            Export all OLT credentials, alert rules, user accounts, and settings as an encrypted archive.
+            Enter your administrator password and a separate backup passphrase. Keep the passphrase for recovery.
           </p>
 
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="space-y-1 text-xs text-slate-300">
+              <span>Administrator password</span>
+              <input type="password" autoComplete="current-password" value={backupCredentials.currentPassword}
+                onChange={e => setBackupCredentials({ ...backupCredentials, currentPassword: e.target.value })}
+                className="block w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-slate-100" />
+            </label>
+            <label className="space-y-1 text-xs text-slate-300">
+              <span>Backup passphrase</span>
+              <input type="password" autoComplete="off" value={backupCredentials.passphrase}
+                onChange={e => setBackupCredentials({ ...backupCredentials, passphrase: e.target.value })}
+                className="block w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-slate-100" />
+            </label>
+          </div>
           <div className="flex flex-wrap gap-3">
             <button
+              disabled={backupBusy || !backupCredentials.currentPassword || backupCredentials.passphrase.length < 12}
               onClick={handleDownloadBackup}
               className="px-4 py-2 rounded-xl text-xs font-bold bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/20 transition-all flex items-center gap-2"
             >
               <Download className="w-3.5 h-3.5" /> Download System Backup
             </button>
             <button
+              disabled={backupBusy || !backupCredentials.currentPassword}
               onClick={() => fileInputRef.current?.click()}
               className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-all flex items-center gap-2"
             >

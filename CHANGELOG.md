@@ -5,6 +5,8 @@
 ## [Unreleased] - Bug Fixes & ONT Lookup via VLAN Feature
 
 ### Added
+- Added an administrator Syslog sender approval inbox and pending count. New events and alerts require an approved source and hostname pair.
+- Added opt-in Waitress hosting behind a same-host HTTPS reverse proxy, secure cookies and origin checks, and a configurable private collector interface.
 - **Database-First PPPoE / Landline ONT Lookup (`POST /api/onu/pppoe_lookup`)**:
   - Search ONTs by PPPoE subscriber username (e.g. `pe4290290469_sid@ftth.bsnl.in`) or numeric subscriber phone number (e.g. `4290290469`).
   - Queries strictly against the PostgreSQL `onu_configs` table with `LATERAL JOIN` to latest `onu_data` optical readings — zero live OLT CLI queries during search.
@@ -38,6 +40,12 @@
 - **Legacy Route Flags**: Retired `/?legacy=1` URL query parameter handling and obsolete `render_versioned_html` helper in `api.py`.
 
 ### Fixed
+- Fixed self-service password updates and made the form available in Settings to all signed-in users. Password or role changes invalidate older sessions.
+- Restricted backup operations to reauthenticated administrators, encrypted new exports with a separate passphrase, and preserved OLT IDs and job references on restore.
+- Preserved installed runtime settings when applying a Windows installer upgrade. Existing Syslog approvals and OLT configuration carry over.
+- Replaced pure white light-mode panels with muted surfaces and improved text and status contrast. Syslog retention now deletes expired records in batches instead of clearing the table when it crosses a size threshold.
+- Report PostgreSQL availability independently in the launcher and return HTTP 503 when the login database query fails. Suppress watchdog restarts while PostgreSQL is unavailable.
+- Reconnect Syslog and SNMP database writers with backoff, cap their pending queues, and report discarded writes. Preserve existing Syslog device authorization when initializing the database.
 - **PPPoE WAN VLAN Overwrite Fix**: In `olt_connector.py` `_parse_running_config()`, WAN parameters are now grouped by index (`wan_adv index <N>`), mapping the WAN VLAN to the specific index configuring PPPoE/Internet (e.g. VLAN 148), avoiding overwrite by later VoIP/DHCP services (e.g. VLAN 1831). Rejoined wrapped PPPoE usernames with whitespace collapsed and extracted phone numbers across standard prefixes.
 - **Poll Config Timeout & Abort Fix**: In `olt_connector.py`, overhauled `poll_onu_running_configs` CLI execution to read prompt responses immediately in 50ms intervals instead of waiting static 2.0s sleeps per command, cutting polling time from ~4 minutes to ~15-25 seconds. Extended frontend request timeout to 300s in `api.ts` and improved abort error messaging.
 - **Scheduler "config" Validation Fix**: Updated job creation and update routes in `api.py` (`save_olt_job`, `update_olt_job`) to accept `'config'` alongside `'full'`, `'uplink'`, and `'onu'`. Added `24 hrs (Daily)` (`1440` min) option to scheduler interval dropdown in `OltConnectView.tsx`.

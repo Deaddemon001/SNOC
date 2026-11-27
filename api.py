@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 from flask import Flask, jsonify, request, session, redirect, url_for, Response
 from flask_cors import CORS
-import os, json, datetime, threading, time, subprocess, re, platform, hashlib, secrets, sys, base64, socket
+import os, json, datetime, threading, time, subprocess, re, platform, hashlib, hmac, secrets, sys, base64, socket
 from collections import deque
 
 # ── BACKUP ENCRYPTION (AES-256-GCM) ──────────────────────────────────────────
@@ -30,21 +30,8 @@ def _derive_backup_key():
     )
     return kdf.derive(secret)
 
-def _encrypt_field(plaintext: str) -> str:
-    """Encrypt a single string field. Returns 'ENC:<base64(nonce+ciphertext)>'."""
-    if not plaintext or not _CRYPTO_AVAILABLE:
-        return plaintext
-    try:
-        key = _derive_backup_key()
-        aesgcm = AESGCM(key)
-        nonce  = os.urandom(12)
-        ct     = aesgcm.encrypt(nonce, plaintext.encode("utf-8"), None)
-        return _ENCRYPTED_MARKER + base64.b64encode(nonce + ct).decode("ascii")
-    except Exception:
-        return plaintext  # fallback: return as-is rather than crash
-
 def _decrypt_field(ciphertext: str) -> str:
-    """Decrypt a field produced by _encrypt_field(). Pass-through if not encrypted."""
+    """Read credentials from a legacy field-encrypted backup."""
     if not ciphertext or not ciphertext.startswith(_ENCRYPTED_MARKER):
         return ciphertext  # backward-compat: old unencrypted backups
     if not _CRYPTO_AVAILABLE:
@@ -65,17 +52,26 @@ def _decrypt_field(ciphertext: str) -> str:
         )
 
 import noc_config as _cfg
-from noc_config import query_db, execute_db, get_db_connection
+from noc_config import DatabaseUnavailable, query_db, execute_db, get_db_connection
 
 APP_VERSION = getattr(_cfg, 'APP_VERSION', '0.5.6.6')
 
 app = Flask(__name__)
 app.secret_key    = secrets.token_hex(32)  # regenerated each restart
 app.config['SESSION_COOKIE_HTTPONLY'] = True
-app.config['SESSION_COOKIE_SECURE']   = False
+app.config['SESSION_COOKIE_SECURE']   = _cfg.SECURE_SESSION_COOKIE
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['PERMANENT_SESSION_LIFETIME'] = __import__('datetime').timedelta(hours=12)
 CORS(app, supports_credentials=True, resources={r"/api/*": {"origins": ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:5000", "http://127.0.0.1:5000", "http://localhost", "http://127.0.0.1"]}})
+
+
+@app.before_request
+def validate_browser_origin():
+    if not _cfg.PUBLIC_ORIGIN or not request.path.startswith('/api/') or request.method in ('GET', 'HEAD', 'OPTIONS'):
+        return
+    origin = request.headers.get('Origin')
+    if origin and origin != _cfg.PUBLIC_ORIGIN:
+        return jsonify({'error': 'Request origin is not allowed'}), 403
 
 from alert_engine import send_email, get_email_template, save_email_template, get_telegram_config, send_telegram, get_discord_config, send_discord, process_ping_alert
 
@@ -110,7 +106,7 @@ def ensure_mac_mapping_table():
         description  TEXT DEFAULT '',
         created_at   TEXT)''')
     # Add olt_mac to syslog_devices if missing
-    execute_db(SYSLOG_DB, "ALTER TABLE syslog_devices ADD COLUMN olt_mac TEXT DEFAULT ''")
+    execute_db(SYSLOG_DB, "ALTER TABLE IF EXISTS syslog_devices ADD COLUMN IF NOT EXISTS olt_mac TEXT DEFAULT ''")
 
 BASE_DIR   = _cfg.BASE_DIR;   DATA_DIR  = _cfg.DATA_DIR
 TRAP_DB    = _cfg.TRAP_DB;    SYSLOG_DB = _cfg.SYSLOG_DB
@@ -195,7 +191,7 @@ def ensure_olt_job_table():
         enabled INTEGER DEFAULT 1,
         created_at TEXT
     )""")
-    execute_db(OLT_DB, "ALTER TABLE olt_poll_jobs ADD COLUMN selected_ports TEXT DEFAULT ''")
+    execute_db(OLT_DB, "ALTER TABLE olt_poll_jobs ADD COLUMN IF NOT EXISTS selected_ports TEXT DEFAULT ''")
 
 
 ensure_olt_job_table()
@@ -296,8 +292,7 @@ def _normalize_role(value):
 def is_logged_in():
     return session.get('logged_in') is True and bool(session.get('username'))
 
-def _get_session_timeout_minutes():
-    raw = get_noc_setting('session_timeout_minutes', '')
+def _normalize_session_timeout(raw):
     try:
         m = int(raw)
         if m in (10, 30, 60):
@@ -307,22 +302,46 @@ def _get_session_timeout_minutes():
     # Default if not set: 30 minutes
     return 30
 
-def _is_session_expired():
+
+def _get_session_timeout_minutes():
+    return _normalize_session_timeout(get_noc_setting('session_timeout_minutes', ''))
+
+
+def _account_marker(username, password_hash, salt, role):
+    state = json.dumps([username, password_hash, salt, role]).encode()
+    return hmac.new(app.secret_key.encode(), state, hashlib.sha256).hexdigest()
+
+
+def _session_is_current():
+    if not is_logged_in():
+        return False
+    username = session['username']
+    accounts = query_db(AUTH_DB, """SELECT password, salt, role,
+        (SELECT value FROM noc_settings WHERE key='session_timeout_minutes') AS timeout
+        FROM users WHERE username=?""", (username,), raise_on_error=True)
+    if not accounts:
+        return False
+    account = accounts[0]
+    expected = _account_marker(username, account['password'], account['salt'], account['role'])
+    if not secrets.compare_digest(expected, session.get('account_marker', '')):
+        return False
     try:
         login_time = float(session.get('login_time') or 0)
-    except Exception:
-        login_time = 0
-    if not login_time:
+    except (ValueError, TypeError):
         return False
-    timeout_s = _get_session_timeout_minutes() * 60
-    return (time.time() - login_time) > timeout_s
+    timeout_s = _normalize_session_timeout(account['timeout']) * 60
+    return login_time > 0 and (time.time() - login_time) <= timeout_s
 
 def login_required(f):
     from functools import wraps
     @wraps(f)
     def decorated(*args, **kwargs):
-        if not is_logged_in() or _is_session_expired():
-            if _is_session_expired():
+        try:
+            current = _session_is_current()
+        except DatabaseUnavailable:
+            return jsonify({'error': 'Database unavailable. Please try again shortly.'}), 503
+        if not current:
+            if is_logged_in():
                 session.clear()
             if request.path.startswith('/api/'):
                 return jsonify({'error': 'unauthorized', 'redirect': '/login'}), 401
@@ -354,7 +373,7 @@ def init_auth_db():
         value      TEXT DEFAULT '',
         updated_at TEXT
     )''')
-    execute_db(AUTH_DB, "ALTER TABLE users ADD COLUMN visible_tabs TEXT DEFAULT ''")
+    execute_db(AUTH_DB, "ALTER TABLE users ADD COLUMN IF NOT EXISTS visible_tabs TEXT DEFAULT ''")
     try:
         execute_db(AUTH_DB, "ALTER TABLE users ADD COLUMN email TEXT DEFAULT ''")
     except Exception:
@@ -381,15 +400,19 @@ def init_auth_db():
         "UPDATE users SET visible_tabs=? WHERE role='admin'",
         (json.dumps(ALL_VISIBLE_TABS),)
     )
-    # Create default admin if no users exist
+    # Bootstrap only after confirming that the users table is empty.
     rows = query_db(AUTH_DB, "SELECT COUNT(*) as count FROM users")
-    if not rows or rows[0]['count'] == 0:
-        hashed, salt = hash_password('admin123')
-        execute_db(AUTH_DB,
+    if rows and rows[0]['count'] == 0:
+        initial_password = os.getenv('SMARTNOC_INITIAL_ADMIN_PASSWORD', '')
+        if (_cfg.PUBLIC_ORIGIN or initial_password) and not 12 <= len(initial_password) <= 1024:
+            print("Set SMARTNOC_INITIAL_ADMIN_PASSWORD to a unique password of 12 to 1024 characters before first launch.")
+            return
+        hashed, salt = hash_password(initial_password or 'admin123')
+        created = execute_db(AUTH_DB,
             "INSERT INTO users (username,password,salt,email,role,visible_tabs,assigned_olts,assigned_ping_targets,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
             ('admin', hashed, salt, '', 'admin', json.dumps(ALL_VISIBLE_TABS), json.dumps([]), json.dumps([]), datetime.datetime.now().isoformat()))
-        print("Default admin created: username=admin password=admin123")
-        print("IMPORTANT: Change the password after first login!")
+        if created:
+            print("Administrator account created.")
 
 
 
@@ -445,11 +468,7 @@ def ensure_dbs():
         olt_mac TEXT DEFAULT '',
         authorized INTEGER DEFAULT 0)''')
 
-    try:
-        execute_db(SYSLOG_DB, "ALTER TABLE syslog_devices ADD COLUMN authorized INTEGER DEFAULT 0")
-        execute_db(SYSLOG_DB, "UPDATE syslog_devices SET authorized = 1")
-    except Exception:
-        pass
+    execute_db(SYSLOG_DB, _cfg.SYSLOG_AUTHORIZATION_MIGRATION)
 
 
     # Ping DB
@@ -613,8 +632,9 @@ def _effective_visible_tabs(user_tabs, role='viewer'):
     return tabs or _default_visible_tabs_for_role(role)
 
 
-def _get_user_record(username):
-    users = query_db(AUTH_DB, "SELECT * FROM users WHERE username=?", (username,))
+def _get_user_record(username, *, raise_on_error=False):
+    users = query_db(AUTH_DB, "SELECT * FROM users WHERE username=?", (username,),
+                     raise_on_error=raise_on_error)
     if not users:
         return None
     user = dict(users[0])
@@ -701,33 +721,30 @@ def build_full_backup():
     if not conn:
         raise RuntimeError("Unable to connect to PostgreSQL")
     try:
-        tables = {table: _table_rows(conn, table) for table in FULL_BACKUP_TABLES}
-
-        # Encrypt sensitive credential fields before writing to the JSON file
-        for table, fields in SENSITIVE_BACKUP_FIELDS.items():
-            for row in tables.get(table, []):
-                for field in fields:
-                    if row.get(field):
-                        row[field] = _encrypt_field(str(row[field]))
-
+        conn.set_session(isolation_level='REPEATABLE READ', readonly=True)
         return {
             'version':    APP_VERSION,
             'database':   'postgres',
             'created_at': datetime.datetime.now().isoformat(),
-            'encrypted':  _CRYPTO_AVAILABLE,
-            'tables':     tables,
+            'tables':     {table: _table_rows(conn, table) for table in FULL_BACKUP_TABLES},
         }
     finally:
         conn.close()
 
 
-def restore_full_backup(backup_payload):
+def restore_full_backup(backup_payload, *, legacy=True):
     tables = backup_payload.get('tables')
     if not isinstance(tables, dict):
         raise ValueError("Backup file does not contain a valid tables section.")
+    names = [name for name in FULL_BACKUP_TABLES if name in tables]
+    if not names or any(not isinstance(tables[name], list) or
+                        any(not isinstance(row, dict) for row in tables[name]) for name in names):
+        raise ValueError("Backup file does not contain valid table rows.")
+    if 'users' in tables and not any(row.get('role') == 'admin' for row in tables['users']):
+        raise ValueError("The backup must contain an administrator account.")
 
     # Decrypt sensitive credential fields before inserting into the database
-    for table, fields in SENSITIVE_BACKUP_FIELDS.items():
+    for table, fields in (SENSITIVE_BACKUP_FIELDS.items() if legacy else ()):
         for row in tables.get(table, []):
             for field in fields:
                 if row.get(field):
@@ -746,13 +763,10 @@ def restore_full_backup(backup_payload):
     restored_counts = {}
     try:
         cur = conn.cursor()
-        for table_name in FULL_BACKUP_TABLES:
-            cur.execute(f"TRUNCATE TABLE {table_name} RESTART IDENTITY CASCADE")
+        cur.execute(f"TRUNCATE TABLE {', '.join(names)} RESTART IDENTITY")
 
-        for table_name in FULL_BACKUP_TABLES:
-            rows = tables.get(table_name, [])
-            if not isinstance(rows, list):
-                raise ValueError(f"Invalid row list for table '{table_name}'.")
+        for table_name in names:
+            rows = tables[table_name]
             columns = _table_columns(conn, table_name)
             if not rows:
                 restored_counts[table_name] = 0
@@ -770,6 +784,19 @@ def restore_full_backup(backup_payload):
             cur.executemany(sql, values)
             restored_counts[table_name] = len(rows)
 
+        if 'olt_profiles' in names or 'olt_poll_jobs' in names:
+            cur.execute("""SELECT 1 FROM olt_poll_jobs AS job
+                LEFT JOIN olt_profiles AS profile ON profile.id = job.profile_id
+                WHERE profile.id IS NULL LIMIT 1""")
+            if cur.fetchone() is not None:
+                raise ValueError("The restore would leave an OLT poll job without its profile.")
+
+        for table_name in names:
+            if 'id' in _table_columns(conn, table_name):
+                cur.execute("SELECT pg_get_serial_sequence(%s, 'id')", (table_name,))
+                sequence = cur.fetchone()[0]
+                if sequence:
+                    cur.execute(f"SELECT setval(%s, MAX(id)) FROM {table_name} HAVING MAX(id) > 0", (sequence,))
         conn.commit()
         return restored_counts
     except Exception:
@@ -910,7 +937,11 @@ def do_login():
     if not username or not password:
         return jsonify({'success': False, 'error': 'Username and password required'}), 400
 
-    user = _get_user_record(username)
+    try:
+        user = _get_user_record(username, raise_on_error=True)
+    except DatabaseUnavailable:
+        log_user_auth(username, 'LOGIN', ip, 'UNAVAILABLE - Database query failed')
+        return jsonify({'success': False, 'error': 'Database unavailable. Please try again shortly.'}), 503
     if not user:
         log_user_auth(username, 'LOGIN', ip, 'FAILED - Invalid username')
         _login_attempts.setdefault(ip, []).append(now)
@@ -937,6 +968,7 @@ def do_login():
     session['username']  = username
     session['role']      = user['role']
     session['login_time'] = _time.time()
+    session['account_marker'] = _account_marker(username, user['password'], user['salt'], user['role'])
 
     return jsonify({
         'success':  True,
@@ -956,7 +988,13 @@ def do_logout():
 
 @app.route('/api/auth/me')
 def auth_me():
-    if not is_logged_in():
+    try:
+        current = _session_is_current()
+    except DatabaseUnavailable:
+        return jsonify({'error': 'Database unavailable. Please try again shortly.'}), 503
+    if not current:
+        if is_logged_in():
+            session.clear()
         return jsonify({'logged_in': False}), 401
     payload = _get_current_user_payload()
     session['role'] = payload['role']
@@ -965,25 +1003,41 @@ def auth_me():
 @app.route('/api/auth/change_password', methods=['POST'])
 @login_required
 def change_password():
-    data     = request.json or {}
-    old_pass = data.get('old_password') or ''
-    new_pass = data.get('new_password') or ''
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Enter your current and new passwords'}), 400
+    old_pass = data.get('current_password', data.get('old_password', ''))
+    new_pass = data.get('new_password', '')
     username = session.get('username')
 
-    if len(new_pass) < 6:
-        return jsonify({'success': False, 'error': 'New password must be at least 6 characters'}), 400
+    if not isinstance(old_pass, str) or not old_pass:
+        return jsonify({'error': 'Current password is required'}), 400
+    if not isinstance(new_pass, str) or not 6 <= len(new_pass) <= 1024:
+        return jsonify({'success': False, 'error': 'New password must be 6 to 1024 characters'}), 400
 
-    users = query_db(AUTH_DB, "SELECT * FROM users WHERE username=?", (username,))
+    try:
+        users = query_db(AUTH_DB, "SELECT password, salt FROM users WHERE username=?", (username,),
+                         raise_on_error=True)
+    except DatabaseUnavailable:
+        return jsonify({'error': 'Database unavailable. Please try again shortly.'}), 503
     if not users:
         return jsonify({'success': False, 'error': 'User not found'}), 404
     user = users[0]
 
     if not verify_password(old_pass, user['password'], user['salt']):
-        return jsonify({'success': False, 'error': 'Current password is incorrect'}), 401
+        return jsonify({'success': False, 'error': 'Current password is incorrect'}), 403
 
     new_hash, new_salt = hash_password(new_pass)
-    execute_db(AUTH_DB, "UPDATE users SET password=?, salt=? WHERE username=?",
-                 (new_hash, new_salt, username))
+    try:
+        changed = query_db(AUTH_DB,
+            "UPDATE users SET password=?, salt=? WHERE username=? AND password=? AND salt=? RETURNING id",
+            (new_hash, new_salt, username, user['password'], user['salt']),
+            raise_on_error=True, commit=True)
+    except DatabaseUnavailable:
+        return jsonify({'error': 'Could not save the password. Please try again shortly.'}), 503
+    if not changed:
+        return jsonify({'error': 'Password changed in another session. Sign in again and retry.'}), 409
+    session['account_marker'] = _account_marker(username, new_hash, new_salt, session['role'])
     return jsonify({'success': True})
 
 
@@ -2325,9 +2379,60 @@ def syslog_devices():
     return jsonify(query_db(SYSLOG_DB,
         "SELECT * FROM syslog_devices ORDER BY status,last_seen DESC"))
 
+@app.route('/api/syslog/pending-senders', methods=['GET', 'POST'])
+@login_required
+def syslog_pending_senders():
+    if session.get('role') != 'admin':
+        return jsonify({'error': 'Admin only'}), 403
+    try:
+        if request.method == 'GET':
+            pending = """FROM syslog_pending_senders p
+                WHERE NOT p.denied AND p.last_seen >= NOW() - INTERVAL '7 days'
+                AND NOT EXISTS (SELECT 1 FROM syslog_devices d
+                    WHERE d.source_ip=p.source_ip AND d.olt_hostname=p.hostname AND d.authorized IN (1,2))"""
+            if request.args.get('count') == '1':
+                return jsonify(query_db(SYSLOG_DB, "SELECT COUNT(*) AS count " + pending, raise_on_error=True)[0])
+            return jsonify(query_db(SYSLOG_DB, "SELECT source_ip, hostname, first_seen, last_seen " +
+                                    pending + " ORDER BY first_seen DESC LIMIT 500", raise_on_error=True))
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({'error': 'Sender and action required'}), 400
+        source_ip, hostname, action = (data.get(key) for key in ('source_ip', 'hostname', 'action'))
+        if not all(isinstance(value, str) and value for value in (source_ip, hostname, action)):
+            return jsonify({'error': 'Sender and action required'}), 400
+        if action == 'deny':
+            changed = query_db(SYSLOG_DB, """UPDATE syslog_pending_senders SET denied=TRUE
+                WHERE source_ip=? AND hostname=? AND NOT denied AND last_seen >= NOW() - INTERVAL '7 days'
+                RETURNING hostname""", (source_ip, hostname), raise_on_error=True, commit=True)
+        elif action == 'accept':
+            changed = query_db(SYSLOG_DB, """WITH sender AS (
+                    SELECT source_ip, hostname FROM syslog_pending_senders
+                    WHERE source_ip=? AND hostname=? AND NOT denied AND last_seen >= NOW() - INTERVAL '7 days'
+                    FOR UPDATE
+                ), approved AS (
+                    INSERT INTO syslog_devices (olt_hostname, source_ip, olt_id, name, authorized)
+                    SELECT hostname, source_ip, hostname, hostname, 1 FROM sender
+                    ON CONFLICT (olt_hostname) DO UPDATE SET
+                        source_ip=EXCLUDED.source_ip, authorized=1
+                    WHERE syslog_devices.source_ip=EXCLUDED.source_ip OR syslog_devices.authorized=2
+                    RETURNING source_ip, olt_hostname
+                )
+                DELETE FROM syslog_pending_senders p USING approved a
+                WHERE p.source_ip=a.source_ip AND p.hostname=a.olt_hostname RETURNING p.hostname""",
+                (source_ip, hostname), raise_on_error=True, commit=True)
+        else:
+            return jsonify({'error': 'Invalid sender action'}), 400
+    except DatabaseUnavailable:
+        return jsonify({'error': 'Syslog sender registry is unavailable'}), 503
+    if not changed:
+        return jsonify({'error': 'Request expired, was already reviewed, or conflicts with an existing device. Review the device registry first.'}), 409
+    return jsonify({'success': True})
+
 @app.route('/api/syslog/devices/rename', methods=['POST'])
 @login_required
 def rename_syslog_device():
+    if session.get('role') != 'admin':
+        return jsonify({'error': 'Admin only'}), 403
     d   = request.json
     key = d.get('olt_hostname') or d.get('olt_mac')
     if not key or not d.get('name'):
@@ -2348,10 +2453,13 @@ def authorize_syslog_device():
         return jsonify({'error': 'olt_hostname and authorized status required'}), 400
     try:
         status_val = int(status)
-    except ValueError:
+    except (ValueError, TypeError):
         return jsonify({'error': 'Invalid authorized status'}), 400
-    execute_db(SYSLOG_DB,
-        "UPDATE syslog_devices SET authorized=? WHERE olt_hostname=?", (status_val, hostname))
+    if status_val not in (0, 1, 2):
+        return jsonify({'error': 'Invalid authorized status'}), 400
+    if not execute_db(SYSLOG_DB,
+        "UPDATE syslog_devices SET authorized=? WHERE olt_hostname=?", (status_val, hostname)):
+        return jsonify({'error': 'Could not save sender approval'}), 503
     return jsonify({'success': True})
 
 @app.route('/api/syslog/devices/delete', methods=['POST'])
@@ -3008,15 +3116,55 @@ def tftp_syslog_devices():
         "SELECT olt_hostname, name, source_ip FROM syslog_devices WHERE authorized=1 ORDER BY olt_hostname"))
 
 # ── BACKUP & RESTORE ──────────────────────────────────────────────────────────
-@app.route('/api/backup/download')
+_BACKUP_FORMAT = 'smartnoc-backup-v2'
+
+
+def _backup_cipher(passphrase, salt):
+    key = hashlib.pbkdf2_hmac('sha256', passphrase.encode(), salt, 600000)
+    return AESGCM(key)
+
+
+def _backup_request():
+    if not request.is_secure and request.remote_addr not in ('127.0.0.1', '::1'):
+        return None, (jsonify({'error': 'Use HTTPS for remote backup operations'}), 400)
+    if not _CRYPTO_AVAILABLE:
+        return None, (jsonify({'error': 'Backup encryption is unavailable'}), 503)
+    if request.content_length is not None and request.content_length > 20 * 1024 * 1024:
+        return None, (jsonify({'error': 'Backup request exceeds 20 MB'}), 413)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get('current_password'), str):
+        return None, (jsonify({'error': 'Enter your current password'}), 400)
+    try:
+        user = _get_user_record(session['username'], raise_on_error=True)
+    except DatabaseUnavailable:
+        return None, (jsonify({'error': 'Database unavailable'}), 503)
+    if not user or user['role'] != 'admin' or not verify_password(data['current_password'], user['password'], user['salt']):
+        return None, (jsonify({'error': 'Administrator password is incorrect'}), 403)
+    return data, None
+
+
+@app.route('/api/backup/download', methods=['GET', 'POST'])
 @login_required
 def backup_download():
-    backup = build_full_backup()
-    return Response(
-        json.dumps(backup, indent=2),
-        mimetype='application/json',
-        headers={'Content-Disposition': 'attachment; filename=SimpleNOC_backup.json'}
-    )
+    if session.get('role') != 'admin':
+        return jsonify({'error': 'Admin only'}), 403
+    if request.method != 'POST':
+        return jsonify({'error': 'Use the backup form to reauthenticate'}), 405
+    data, error = _backup_request()
+    if error:
+        return error
+    passphrase = data.get('passphrase')
+    if not isinstance(passphrase, str) or not 12 <= len(passphrase) <= 1024 or passphrase == data['current_password']:
+        return jsonify({'error': 'Use a separate backup passphrase of 12 to 1024 characters'}), 400
+    try:
+        salt, nonce = os.urandom(16), os.urandom(12)
+        ciphertext = _backup_cipher(passphrase, salt).encrypt(
+            nonce, json.dumps(build_full_backup()).encode(), _BACKUP_FORMAT.encode())
+    except Exception:
+        app.logger.exception('Backup export failed')
+        return jsonify({'error': 'Unable to create an encrypted backup'}), 503
+    return jsonify({'format': _BACKUP_FORMAT,
+                    'data': base64.b64encode(salt + nonce + ciphertext).decode()})
 
 
 @app.route('/api/backup/restore', methods=['POST'])
@@ -3024,14 +3172,34 @@ def backup_download():
 def backup_restore():
     if session.get('role') != 'admin':
         return jsonify({'error': 'Admin only'}), 403
-    payload = request.json or {}
-    if not payload.get('version'):
+    data, error = _backup_request()
+    if error:
+        return error
+    payload = data.get('backup')
+    if not isinstance(payload, dict):
+        return jsonify({'error': 'Invalid backup file'}), 400
+    legacy = payload.get('format') != _BACKUP_FORMAT
+    if not legacy:
+        passphrase = data.get('passphrase')
+        if not isinstance(passphrase, str) or not 12 <= len(passphrase) <= 1024:
+            return jsonify({'error': 'Enter the backup passphrase'}), 400
+        try:
+            raw = base64.b64decode(payload['data'], validate=True)
+            plain = _backup_cipher(passphrase, raw[:16]).decrypt(raw[16:28], raw[28:], _BACKUP_FORMAT.encode())
+            payload = json.loads(plain)
+        except Exception:
+            return jsonify({'error': 'Incorrect backup passphrase or damaged backup file'}), 400
+    if not isinstance(payload, dict) or not payload.get('version'):
         return jsonify({'error': 'Invalid backup file'}), 400
     try:
-        restored = restore_full_backup(payload)
+        restored = restore_full_backup(payload, legacy=legacy)
+        session.clear()
         return jsonify({'success': True, 'restored': restored})
-    except Exception as e:
+    except ValueError as e:
         return jsonify({'error': str(e)}), 400
+    except Exception:
+        app.logger.exception('Backup restore failed')
+        return jsonify({'error': 'Restore failed. Check the server log for details.'}), 503
 
 
 # ── TFTP ROUTES ──────────────────────────────────────────────────────────────
@@ -3635,6 +3803,22 @@ if __name__ == '__main__':
     http_port  = _cfg.API_PORT
     https_port = HTTPS_PORT
 
+    if _cfg.PROXY_MODE:
+        from urllib.parse import urlsplit
+        origin = urlsplit(_cfg.PUBLIC_ORIGIN)
+        if (_cfg.WEB_BIND_HOST != '127.0.0.1' or origin.scheme != 'https' or not origin.hostname
+                or origin.path or origin.query or origin.fragment or origin.username is not None):
+            sys.exit('Proxy mode requires a loopback API listener and a valid HTTPS public origin.')
+        try:
+            from waitress import serve
+        except ImportError:
+            sys.exit('Proxy mode requires Waitress. Install it in the Smart NOC Python environment.')
+        print(f"[HTTP] Smart NOC proxy backend on http://127.0.0.1:{http_port}")
+        serve(app, host='127.0.0.1', port=http_port, threads=8,
+              max_request_body_size=20 * 1024 * 1024, trusted_proxy='127.0.0.1',
+              trusted_proxy_headers={'x-forwarded-for', 'x-forwarded-proto'})
+        sys.exit(0)
+
     # ── Resolve SSL certificate ────────────────────────────────────────────────
     cert_path = SSL_CERT or ''
     key_path  = SSL_KEY  or ''
@@ -3662,9 +3846,6 @@ if __name__ == '__main__':
             print("[SSL] HTTPS disabled.")
             ssl_ctx = None
             https_port = 0
-
-    # Allow cookies over HTTP for local/internal network access and dev
-    app.config['SESSION_COOKIE_SECURE'] = False
 
     def _run_http():
         import socket as _socket
@@ -3695,7 +3876,7 @@ if __name__ == '__main__':
         deadline = time.time() + 30
         while time.time() < deadline:
             try:
-                srv = make_server("0.0.0.0", http_port, target_app, threaded=True)
+                srv = make_server(_cfg.WEB_BIND_HOST, http_port, target_app, threaded=True)
                 print(label)
                 srv.serve_forever()
                 return
@@ -3715,7 +3896,7 @@ if __name__ == '__main__':
         deadline = time.time() + 30
         while time.time() < deadline:
             try:
-                srv = make_server("0.0.0.0", https_port, app, ssl_context=ssl_ctx, threaded=True)
+                srv = make_server(_cfg.WEB_BIND_HOST, https_port, app, ssl_context=ssl_ctx, threaded=True)
                 print(f"[HTTPS] Dashboard https://localhost:{https_port}")
                 srv.serve_forever()
                 return
@@ -3731,7 +3912,6 @@ if __name__ == '__main__':
     print("=" * 55)
     print(f"  Smart NOC v{APP_VERSION}  –  Starting servers")
     print("=" * 55)
-    print(f"  Default login : admin / admin123")
 
     if https_port and ssl_ctx:
         t_http  = threading.Thread(target=_run_http,  daemon=True, name="http-server")
@@ -3751,7 +3931,7 @@ if __name__ == '__main__':
         deadline = time.time() + 30
         while time.time() < deadline:
             try:
-                app.run(host='0.0.0.0', port=http_port, debug=False)
+                app.run(host=_cfg.WEB_BIND_HOST, port=http_port, debug=False)
                 break
             except OSError:
                 print(f"[HTTP]  Port {http_port} busy, retrying in 2s...")

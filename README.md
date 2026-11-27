@@ -77,8 +77,8 @@ Smart NOC is built around one main dashboard and several background services:
 ### Syslog Device Access Control & Live Monitoring
 
 - **Real-Time Status Engine**: Live device status calculation (<60s Receiving, 1–5m Standby, >5m Offline).
-- **Access Authorization**: Devices default to pending; admin controls to **Accept**, **Deny**, **Delete**, and inline **Rename** devices.
-- Filter dropdown dynamically filters only authorized devices to prevent log flooding.
+- **Sender approval**: Administrators see a pending count beside **Syslog** and can review the source IP, reported hostname, and first and last seen times in **Pending Syslog Senders**. Existing approved source and hostname pairs carry over. A different source claiming the same hostname requires review.
+- Only approved source and hostname pairs can create new Syslog events and trigger Syslog alert rules. Pending metadata is capped at 500 records and expires after seven days of inactivity. Restrict UDP Syslog to trusted networks or a private tunnel.
 
 ### Access & User Management
 
@@ -87,8 +87,8 @@ Smart NOC is built around one main dashboard and several background services:
 - Admin accounts retain unconditional access to all 11 product tabs
 - Per-user visible tab permissions for non-admin viewers
 - Global tab enable/disable controls from Settings
-- Password change flow
-- Encrypted backup and restore of operational configuration (AES-256-GCM)
+- Signed-in users can change their password in **Settings → Change Password**.
+- Admins can export and restore configuration in **User Admin** after entering their current password. New exports use AES-256-GCM with a separate backup passphrase. Save that passphrase for recovery. Old configuration exports remain readable under the original PostgreSQL password if their credential fields were encrypted.
 
 ### Monitoring and Collection
 
@@ -225,7 +225,7 @@ Smart NOC v0.6.1 is purely PostgreSQL-based.
 
 Default app DB values:
 
-- Database: `Smart NOC`
+- Database: `simplenoc`
 - User: `adminsql`
 - Password: `adminsql`
 - Host: `localhost`
@@ -233,11 +233,13 @@ Default app DB values:
 
 Supported environment variable overrides:
 
-- `Smart NOC_PGHOST`
-- `Smart NOC_PGPORT`
-- `Smart NOC_PGUSER`
-- `Smart NOC_PGPASSWORD`
-- `Smart NOC_PGDBNAME`
+- `SMARTNOC_PGHOST`
+- `SMARTNOC_PGPORT`
+- `SMARTNOC_PGUSER`
+- `SMARTNOC_PGPASSWORD`
+- `SMARTNOC_PGDBNAME`
+
+The corresponding legacy `SIMPLENOC_PG*` variables are still accepted.
 
 ## Install and Run
 
@@ -249,11 +251,13 @@ Use the bundled menu:
 run.bat
 ```
 
-Recommended order:
+For a new installation:
 
 1. `Install or Update Smart NOC`
 2. `Setup PostgreSQL Database`
 3. Start the app with the launcher or installed scripts
+
+For an existing installation, stop Smart NOC before updating, keep the same PostgreSQL database, and run **Install or Update Smart NOC** without running database setup. The installer preserves supported runtime settings from the installed `noc_config.py`, including port overrides, database settings, and certificate paths. Review site-specific Python customizations before a manual source-file update. The update uses an additive Syslog registry and does not rewrite OLT profile or poll job rows. Verify existing profiles and approved Syslog sources on a staging copy before production rollout.
 
 ### Option 2: Run from source
 
@@ -378,6 +382,10 @@ Key settings include:
 - SSL certificate paths
 - The Settings modal also includes configurable server ports, storage retention, session timeout, and visible-tab controls.
 
+For a deployment behind an HTTPS reverse proxy on the same Windows host, install Waitress in the Smart NOC Python environment and set `SMARTNOC_PROXY_MODE=1`, `SMARTNOC_WEB_BIND_HOST=127.0.0.1`, and `SMARTNOC_PUBLIC_ORIGIN` to the exact public HTTPS origin, including any non-default port. Route HTTPS requests to the existing API HTTP port on loopback. Configure the proxy to overwrite `X-Forwarded-For` and `X-Forwarded-Proto`. The launcher opens the public URL and checks API health on loopback. An HTTPS origin enables secure session cookies and limits browser write requests to that origin.
+
+For a fresh installation in proxy mode, set `SMARTNOC_INITIAL_ADMIN_PASSWORD` to a unique password of at least 12 characters before launching. Existing accounts keep their passwords. Set `SMARTNOC_COLLECTOR_BIND_HOST` to a private IPv4 interface only after confirming existing devices can reach that interface. Without these options the installer keeps the existing listener behavior. Keep Syslog, SNMP, TFTP, and PostgreSQL on private paths.
+
 The API also auto-generates a self-signed certificate under:
 
 ```text
@@ -457,6 +465,8 @@ The uninstaller:
 
 ## Troubleshooting
 
+See the [Troubleshooting FAQ](TROUBLESHOOTING_FAQ.md) for outage triage, database recovery, and collector checks.
+
 ### Installer cannot find Python
 
 - Install Python from [python.org](https://www.python.org/downloads/)
@@ -469,6 +479,38 @@ The uninstaller:
 - confirm `psql.exe` exists
 - verify the PostgreSQL superuser password
 - verify port `5432` is reachable locally
+
+### The launcher reports Database unavailable
+
+The Database Connection row tests PostgreSQL directly. The API and Dashboard row checks the HTTP process. Login returns HTTP 503 when the account lookup fails because the database is unavailable.
+
+1. On the production Windows host, check the PostgreSQL service and listener. Run PowerShell as an administrator for service changes.
+
+   ```powershell
+   Get-CimInstance Win32_Service | Where-Object Name -like 'postgresql*' | Select-Object Name, State, StartMode, PathName
+   Get-NetTCPConnection -LocalPort 5432 -State Listen -ErrorAction SilentlyContinue
+   ```
+
+2. If the service fails to start, use its `PathName` to locate the data directory and check the latest PostgreSQL server log and Windows System and Application events around the failure. For an out-of-memory incident, check Windows Resource Exhaustion Detector event 2004 and host memory commit and pagefile usage. Preserve the existing data directory while diagnosing startup.
+3. Once the listener is up, verify the configured database and role. Run these from PostgreSQL's `bin` directory if the tools are absent from PATH. Substitute the production settings if they differ from the defaults. Enter the password at the prompt.
+
+   ```powershell
+   pg_isready -h localhost -p 5432
+   psql -h localhost -p 5432 -U adminsql -d simplenoc -W -c 'SELECT 1;'
+   psql -h localhost -p 5432 -U adminsql -d simplenoc -W -c 'SELECT 1 FROM users LIMIT 1;'
+   ```
+
+4. Restart SNOC after recovering an existing installation, then check dashboard login and verify fresh Syslog and SNMP records. The collectors reconnect automatically during an outage and each can hold up to 5,000 pending writes in memory. Check their logs for discarded writes and commits whose outcome could not be confirmed.
+
+#### Production recovery by restarting Windows
+
+On 27 November 2026, Smart NOC resumed working after an immediate Windows restart. If PostgreSQL is still unavailable and a host restart is acceptable, save open work and run this from a Windows terminal:
+
+```powershell
+shutdown /r /t 0
+```
+
+After Windows comes back up, confirm the PostgreSQL service is running, check dashboard login, and verify fresh Syslog and SNMP records. If the problem recurs, capture the PostgreSQL and Windows event logs before restarting if possible so the cause can be investigated.
 
 ### HTTPS does not start
 

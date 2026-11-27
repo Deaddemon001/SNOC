@@ -4,6 +4,8 @@ Edit this file to change ports and paths.
 All scripts read from this file - restart Smart NOC after any change.
 """
 import os
+import queue
+import threading
 
 APP_VERSION = "0.6.1"
 
@@ -15,10 +17,15 @@ except ImportError:
     RealDictCursor = None
 
 
-def get_db_connection(db_path_or_name=None):
+class DatabaseUnavailable(Exception):
+    """The application could not complete a database operation."""
+
+
+def get_db_connection(db_path_or_name=None, *, connect_timeout=5, options=None, log_errors=True):
     """Return a PostgreSQL connection to the central Smart NOC database."""
     if not psycopg2:
-        print("PostgreSQL driver not installed. Please install psycopg2-binary.")
+        if log_errors:
+            print("PostgreSQL driver not installed. Please install psycopg2-binary.")
         return None
 
     cfg = globals().get("POSTGRES_CONFIG", {})
@@ -29,25 +36,47 @@ def get_db_connection(db_path_or_name=None):
             user=cfg.get("user", "postgres"),
             password=cfg.get("password", ""),
             dbname=cfg.get("dbname", "simplenoc"),
-            connect_timeout=5,
+            connect_timeout=connect_timeout,
+            options=options,
         )
     except Exception as e:
-        print(f"PostgreSQL connection error: {e}")
+        if log_errors:
+            print(f"PostgreSQL connection error: {e}")
         return None
 
 
-def query_db(db, sql, params=()):
+def database_ready():
+    conn = get_db_connection(connect_timeout=2, options="-c statement_timeout=2000", log_errors=False)
+    if conn is None:
+        return False
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+            return cur.fetchone() == (1,)
+    except psycopg2.Error:
+        return False
+    finally:
+        conn.close()
+
+
+def query_db(db, sql, params=(), *, raise_on_error=False, commit=False):
     conn = get_db_connection(db)
     if not conn:
+        if raise_on_error:
+            raise DatabaseUnavailable("PostgreSQL connection unavailable")
         return []
     try:
         cur = conn.cursor(cursor_factory=RealDictCursor)
         cur.execute(sql.replace("?", "%s"), params)
         rows = [dict(r) for r in cur.fetchall()]
         cur.close()
+        if commit:
+            conn.commit()
         return rows
     except Exception as e:
         print(f"Database query error: {e}\nSQL: {sql}")
+        if raise_on_error:
+            raise DatabaseUnavailable("PostgreSQL query failed") from e
         return []
     finally:
         conn.close()
@@ -74,6 +103,131 @@ def execute_db(db, sql, params=()):
         conn.close()
 
 
+# Backfill authorization once for databases created before this column existed.
+# The lock serializes the migration if the API and collector start together.
+SYSLOG_AUTHORIZATION_MIGRATION = """DO $$
+BEGIN
+    LOCK TABLE syslog_devices IN ACCESS EXCLUSIVE MODE;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_attribute WHERE attrelid = 'syslog_devices'::regclass
+        AND attname = 'authorized' AND NOT attisdropped
+    ) THEN
+        ALTER TABLE syslog_devices ADD COLUMN authorized INTEGER DEFAULT 0;
+        UPDATE syslog_devices SET authorized = 1;
+    END IF;
+END $$"""
+
+SYSLOG_PENDING_SENDERS = """CREATE TABLE IF NOT EXISTS syslog_pending_senders (
+    source_ip TEXT NOT NULL, hostname TEXT NOT NULL,
+    first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    denied BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (source_ip, hostname)
+)"""
+
+
+class CollectorWriter:
+    """Bound pending writes and reconnect to PostgreSQL after a disconnect."""
+
+    def __init__(self, name, max_pending=5000):
+        self.name = name
+        self.pending = queue.Queue(maxsize=max_pending)
+        self.stopping = threading.Event()
+        self.drop_lock = threading.Lock()
+        self.dropped = 0
+
+    def enqueue(self, task):
+        try:
+            self.pending.put_nowait(task)
+        except queue.Full:
+            with self.drop_lock:
+                self.dropped += 1
+                if self.dropped == 1 or self.dropped % 1000 == 0:
+                    print(f"{self.name} DB writer queue full. Dropped {self.dropped} pending writes.")
+
+    def stop(self):
+        self.stopping.set()
+
+    def run(self, db, initialize, write, maintain=None):
+        conn = None
+        initialized = False
+        task = None
+        delay = 1
+        try:
+            while not self.stopping.is_set():
+                if conn is None:
+                    try:
+                        conn = get_db_connection(db)
+                        if conn is not None and not initialized:
+                            with conn.cursor() as cur:
+                                initialize(cur)
+                            conn.commit()
+                            initialized = True
+                    except Exception as exc:
+                        print(f"{self.name} DB initialization failed: {exc}")
+                        conn.close()
+                        conn = None
+                    if conn is None:
+                        self.stopping.wait(delay)
+                        delay = min(delay * 2, 30)
+                        continue
+                    print(f"{self.name} DB writer connected. Queue overflow drops: {self.dropped}.")
+
+                if maintain is not None:
+                    maintain()
+                if task is None:
+                    try:
+                        task = self.pending.get(timeout=1)
+                    except queue.Empty:
+                        delay = 1
+                        continue
+
+                committing = False
+                try:
+                    with conn.cursor() as cur:
+                        on_commit = write(cur, task)
+                    committing = True
+                    conn.commit()
+                except Exception as exc:
+                    print(f"{self.name} DB writer error: {exc}")
+                    code = getattr(exc, 'pgcode', None)
+                    disconnected = (
+                        conn.closed
+                        or isinstance(exc, psycopg2.InterfaceError)
+                        or (isinstance(exc, psycopg2.OperationalError) and code is None)
+                        or (code or '').startswith('08')
+                        or code in ('57P01', '57P02', '57P03')
+                    )
+                    if not disconnected:
+                        try:
+                            conn.rollback()
+                        except psycopg2.Error:
+                            disconnected = True
+                    if disconnected:
+                        conn.close()
+                        conn = None
+                        # An interrupted commit may already have succeeded on the server.
+                        if not committing:
+                            self.stopping.wait(delay)
+                            delay = min(delay * 2, 30)
+                            continue
+                        print(f"{self.name} DB writer could not verify the commit. Write will not be replayed.")
+                    self.stopping.wait(delay)
+                    delay = min(delay * 2, 30)
+                else:
+                    delay = 1
+                    if on_commit is not None:
+                        try:
+                            on_commit()
+                        except Exception as exc:
+                            print(f"{self.name} post-commit callback failed: {exc}")
+                self.pending.task_done()
+                task = None
+        finally:
+            if conn is not None:
+                conn.close()
+
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 DASHBOARD = BASE_DIR
@@ -89,6 +243,10 @@ BACKUP_DIR = os.path.join(BASE_DIR, "backups")
 API_PORT = 5000
 HTTPS_PORT = 5443
 HTTP_REDIRECT = False
+PROXY_MODE = os.getenv("SMARTNOC_PROXY_MODE") == "1"
+WEB_BIND_HOST = os.getenv("SMARTNOC_WEB_BIND_HOST", "127.0.0.1" if PROXY_MODE else "0.0.0.0")
+PUBLIC_ORIGIN = os.getenv("SMARTNOC_PUBLIC_ORIGIN", "").rstrip("/")
+SECURE_SESSION_COOKIE = PUBLIC_ORIGIN.startswith("https://")
 
 SSL_CERT = ""
 SSL_KEY = ""
@@ -96,6 +254,7 @@ SSL_KEY = ""
 SNMP_PORT = 162
 SYSLOG_PORT = 5141
 TFTP_PORT = 69
+COLLECTOR_BIND_HOST = os.getenv("SMARTNOC_COLLECTOR_BIND_HOST", "0.0.0.0")
 
 # Smart NOC now runs only on PostgreSQL.
 DB_TYPE = "postgres"

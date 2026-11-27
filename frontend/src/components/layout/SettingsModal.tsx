@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { Settings, X, Save, RotateCw, Power, ShieldCheck, Database, Sliders, Clock } from 'lucide-react'
+import { Settings, X, Save, RotateCw, Power, ShieldCheck, Database, Sliders, Clock, KeyRound } from 'lucide-react'
 import { apiFetch, apiPost } from '../../api'
 import { useAuth, SETTINGS_TAB_OPTIONS } from '../../context/AuthContext'
 import { StatusMessage } from '../shared/StatusMessage'
@@ -40,6 +40,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onOpenRes
   const [portMsg, setPortMsg] = useState({ text: '', ok: false })
   const [tabsMsg, setTabsMsg] = useState({ text: '', ok: false })
   const [timeoutMsg, setTimeoutMsg] = useState({ text: '', ok: false })
+  const [passwords, setPasswords] = useState({ current: '', next: '', confirm: '' })
+  const [passwordMessage, setPasswordMessage] = useState({ text: '', ok: false })
+  const [savingPassword, setSavingPassword] = useState(false)
+
+  const changePassword = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (passwords.next !== passwords.confirm) {
+      setPasswordMessage({ text: 'New passwords do not match.', ok: false })
+      return
+    }
+    setSavingPassword(true)
+    try {
+      await apiPost('/api/auth/change_password', {
+        current_password: passwords.current,
+        new_password: passwords.next
+      })
+      setPasswords({ current: '', next: '', confirm: '' })
+      setPasswordMessage({ text: 'Password updated.', ok: true })
+    } catch (error: any) {
+      setPasswordMessage({ text: error.message, ok: false })
+    } finally {
+      setSavingPassword(false)
+    }
+  }
 
   useEffect(() => {
     async function loadData() {
@@ -134,6 +158,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onOpenRes
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6 text-sm">
+          <form onSubmit={changePassword} className="space-y-3 rounded-xl border border-slate-800 p-4">
+            <h3 className="flex items-center gap-2 font-bold text-slate-100">
+              <KeyRound className="h-4 w-4" /> Change Password
+            </h3>
+            {([
+              ['current', 'Current password', 'current-password'],
+              ['next', 'New password', 'new-password'],
+              ['confirm', 'Confirm new password', 'new-password']
+            ] as const).map(([key, label, autocomplete]) => (
+              <label key={key} className="block space-y-1 text-xs text-slate-300">
+                <span>{label}</span>
+                <input required type="password" autoComplete={autocomplete}
+                  minLength={key === 'current' ? undefined : 6}
+                  value={passwords[key]} onChange={e => setPasswords({ ...passwords, [key]: e.target.value })}
+                  className="block w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-slate-100" />
+              </label>
+            ))}
+            <StatusMessage msg={passwordMessage.text} ok={passwordMessage.ok} />
+            <button type="submit" disabled={savingPassword}
+              className="rounded-lg bg-cyan-500 px-3 py-2 text-xs font-bold text-slate-950 disabled:opacity-60">
+              {savingPassword ? 'Updating…' : 'Update Password'}
+            </button>
+          </form>
           {/* Data Retention */}
           {isAdmin && (
             <section className="space-y-3 pb-6 border-b border-slate-800">

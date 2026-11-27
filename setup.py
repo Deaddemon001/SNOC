@@ -2,7 +2,9 @@
 Smart NOC Setup & Installer
 Run as Administrator: python setup.py
 """
+import ast
 import subprocess, sys, os, time, shutil, ctypes, re, tempfile
+from pathlib import Path
 import noc_config as cfg
 
 APP_NAME    = "SmartNOC"
@@ -61,6 +63,7 @@ REQUIRED_PACKAGES = [
     "psycopg2-binary",
     "psutil",
     "cryptography",
+    "waitress",
 ]
 
 BANNER = rf"""
@@ -115,9 +118,48 @@ def create_install_dir():
     ok("Data directory: C:\\SmartNOC\\data\\ (databases stored here)")
     ok(f"Directory ready: {INSTALL_DIR}")
 
+def merge_install_config(release, installed):
+    """Keep site settings while taking the new release's Python helpers."""
+    names = {
+        'BASE_DIR', 'DATA_DIR', 'DASHBOARD', 'BACKUP_DIR', 'API_PORT', 'HTTPS_PORT',
+        'HTTP_REDIRECT', 'SSL_CERT', 'SSL_KEY', 'SNMP_PORT', 'SYSLOG_PORT',
+        'TFTP_PORT', 'POSTGRES_CONFIG', 'OFFLINE_AFTER_SECS', 'PING_INTERVAL_SECS',
+        'TRAP_RETENTION_DAYS', 'SYSLOG_RETENTION_DAYS', 'PING_RETENTION_DAYS',
+        'TFTP_RETENTION_DAYS', 'ALERT_LOG_RETENTION_DAYS', 'OLT_DATA_RETENTION_DAYS',
+        'OLT_SESSION_RETENTION_DAYS', 'PROXY_MODE', 'WEB_BIND_HOST', 'PUBLIC_ORIGIN',
+        'COLLECTOR_BIND_HOST',
+    }
+
+    def assignments(source):
+        return {
+            node.targets[0].id: node for node in ast.parse(source).body
+            if isinstance(node, ast.Assign) and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name) and node.targets[0].id in names
+        }
+
+    previous = installed.read_text(encoding='utf-8-sig')
+    latest = release.read_text(encoding='utf-8-sig')
+    old_assignments = assignments(previous)
+    latest_assignments = assignments(latest)
+    lines = latest.splitlines(keepends=True)
+    for name, node in sorted(latest_assignments.items(), key=lambda item: item[1].lineno, reverse=True):
+        if name in old_assignments:
+            value = ast.get_source_segment(previous, old_assignments[name].value)
+            indent = lines[node.lineno - 1][:node.col_offset]
+            lines[node.lineno - 1:node.end_lineno] = [f"{indent}{name} = {value}\n"]
+    merged = ''.join(lines)
+    ast.parse(merged)
+    return merged
+
+
 def copy_files():
     step("Copying application files...")
     src = os.path.dirname(os.path.abspath(__file__))
+    release_config = Path(src, 'noc_config.py')
+    installed_config = Path(INSTALL_DIR, 'noc_config.py')
+    merged_config = None
+    if installed_config.exists() and release_config.resolve() != installed_config.resolve():
+        merged_config = merge_install_config(release_config, installed_config)
     files = [
         "api.py",
         "trap_receiver.py",
@@ -145,6 +187,15 @@ def copy_files():
             # Skip if source and destination are the same file
             if os.path.abspath(src_path) == os.path.abspath(dst_path):
                 ok(f"Already in place: {f}")
+            elif f == 'noc_config.py' and merged_config is not None:
+                with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=INSTALL_DIR,
+                                                 delete=False) as config_file:
+                    config_file.write(merged_config)
+                try:
+                    os.replace(config_file.name, dst_path)
+                finally:
+                    Path(config_file.name).unlink(missing_ok=True)
+                ok("Updated application helpers and kept installed runtime settings")
             else:
                 shutil.copy2(src_path, dst_path)
                 ok(f"Copied {f}")

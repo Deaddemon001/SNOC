@@ -215,7 +215,7 @@ def start():
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        sock.bind(('', TFTP_PORT))
+        sock.bind((cfg.COLLECTOR_BIND_HOST, TFTP_PORT))
     except PermissionError:
         print(f"[TFTP] ERROR: Cannot bind port {TFTP_PORT} — run as Administrator")
         return

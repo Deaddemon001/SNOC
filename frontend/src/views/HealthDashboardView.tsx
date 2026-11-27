@@ -177,7 +177,7 @@ export const HealthDashboardView: React.FC<HealthDashboardViewProps> = ({ onOpen
         type: 'linear' as const,
         position: 'left' as const,
         grid: { color: gridColor },
-        ticks: { color: '#00e5ff', font: { size: 9, family: 'Share Tech Mono' }, callback: (v: any) => v + '%' },
+        ticks: { color: isDark ? '#00e5ff' : '#07566a', font: { size: 9, family: 'Share Tech Mono' }, callback: (v: any) => v + '%' },
         beginAtZero: true,
         max: 100
       },
@@ -185,7 +185,7 @@ export const HealthDashboardView: React.FC<HealthDashboardViewProps> = ({ onOpen
         type: 'linear' as const,
         position: 'right' as const,
         grid: { drawOnChartArea: false },
-        ticks: { color: '#f59e0b', font: { size: 9, family: 'Share Tech Mono' }, callback: (v: any) => v + ' MB' },
+        ticks: { color: isDark ? '#f59e0b' : '#794009', font: { size: 9, family: 'Share Tech Mono' }, callback: (v: any) => v + ' MB' },
         beginAtZero: true
       }
     }

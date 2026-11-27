@@ -95,8 +95,8 @@ The application follows a decoupled daemon architecture where all components com
 
 | Component / File | Process Type | Primary Responsibilities | Key Upstream & Downstream Dependencies |
 | :--- | :--- | :--- | :--- |
-| [`noc_config.py`](file:///h:/Github/SNOC/noc_config.py) | **Configuration** | Central configuration repository, port mappings, retention parameters, and PostgreSQL connection pool initialization (`query_db`, `execute_db`, `get_db_connection`). | Imported by **all** Python modules (`api.py`, `alert_engine.py`, `trap_receiver.py`, `syslog_server.py`, `tftp_server.py`, `olt_connector.py`, `launcher.pyw`). |
-| [`launcher.pyw`](file:///h:/Github/SNOC/launcher.pyw) | **Supervisor GUI** | Process orchestrator, Tkinter tray/window controller, service heartbeat monitor, and self-healing watchdog (auto-restarts hanging API instances). | Spawns `api.py`, `trap_receiver.py`, `syslog_server.py`, `tftp_server.py`; communicates via HTTP health checks. |
+| [`noc_config.py`](file:///h:/Github/SNOC/noc_config.py) | **Configuration** | Central configuration, port mappings, retention parameters, PostgreSQL connection helpers, and bounded, reconnecting writers for Syslog and SNMP. | Imported by **all** Python modules (`api.py`, `alert_engine.py`, `trap_receiver.py`, `syslog_server.py`, `tftp_server.py`, `olt_connector.py`, `launcher.pyw`). |
+| [`launcher.pyw`](file:///h:/Github/SNOC/launcher.pyw) | **Supervisor GUI** | Process orchestrator, Tkinter tray/window controller, API liveness monitor, and independent PostgreSQL readiness check. The watchdog restarts an unresponsive API when PostgreSQL is ready. | Spawns `api.py`, `trap_receiver.py`, `syslog_server.py`, and `tftp_server.py`. Uses loopback HTTP for API liveness and a direct SQL probe for PostgreSQL readiness. |
 | [`api.py`](file:///h:/Github/SNOC/api.py) | **Web Server & Core API** | Flask application (HTTP 5000 / HTTPS 5443), PBKDF2 authentication, RBAC session handling, REST API endpoints, background Ping Worker, Retention Cleaner, Diagnostic Health Engine, OLT Polling Scheduler (`olt_job_scheduler`), and Power Lifecycle handlers (`/api/system/restart`, `/api/system/shutdown`). | Reads/writes PostgreSQL via `noc_config.py`; serves React 19 SPA (`frontend/dist/`); executes `alert_engine.py` for ping triggers; calls `olt_connector.py` for live scans and background scheduled polls. |
 | [`frontend/`](file:///h:/Github/SNOC/frontend/) | **React 19 + TypeScript SPA** | Modern Single Page Application built with React 19, TypeScript, Tailwind CSS 3.4, Lucide icons, and Watermelon UI design system ([ui.watermelon.sh](https://ui.watermelon.sh)). Provides 11 operational modules, polling hooks, Chart.js 4 telemetry graphs, and studio modal controls. | Served directly by `api.py` from `frontend/dist/` at `/` and `/login`. |
 | [`alert_engine.py`](file:///h:/Github/SNOC/alert_engine.py) | **Alerting Service** | Direct multi-channel rule matching engine for Syslog events and Ping state changes; builds color-coded notifications (🔴 Red for DOWN, 🟢 Green for UP, 🟡 Yellow for Warning) and dispatches directly via Discord Embeds, Telegram Bot API, and SMTP HTML emails. | Invoked by `syslog_server.py`, `trap_receiver.py`, and `api.py` (Ping Worker); writes alert logs to PostgreSQL table `alert_log`. |
@@ -152,17 +152,18 @@ frontend/src/
 
 1. **Authentication Engine**:
    - Password hashing via **PBKDF2-HMAC-SHA256** with 200,000 iterations and unique 16-byte random cryptographic salts.
-   - Client session tokens stored in secure, HttpOnly, SameSite Flask session cookies with configurable inactivity timeouts (15, 30, 60, 120, 240, 480 minutes).
+   - Flask session cookies use HttpOnly and SameSite=Lax. An HTTPS public origin enables the Secure flag. The configured session lifetime is 10, 30, or 60 minutes, and a password or role change invalidates prior account sessions.
 2. **Role Separation**:
    - `admin`: Full unrestricted access to all 11 tabs, system power controls (Restart/Shutdown), port configuration, retention parameters, user provisioning, and OLT configuration write operations.
-   - `viewer`: Read-only telemetry access scoped strictly to administrator-assigned tabs, assigned OLTs, and assigned ping targets. Write and deletion APIs return HTTP 403 Forbidden.
+   - `viewer`: The dashboard uses configured visible tabs. Administrative operations such as Syslog approval, backup, restore, and power controls enforce the admin role on the API.
 3. **Network Daemon Protection**:
-   - Syslog Device Gatekeeper: Automatically drops packets originating from unauthorized or denied IP addresses, protecting the PostgreSQL database against log injection and flooding attacks.
+   - The Syslog collector checks the source IP and reported hostname before storing a log or evaluating alerts. It keeps bounded pending sender metadata for administrators to review and leaves existing OLT profiles and scheduler records alone.
    - TFTP Path Traversal Prevention: Strips malicious relative path syntax (`../`) to guarantee uploads are confined strictly to the `/backups/` directory.
 4. **Transport Layer Security & Self-Healing**:
    - Automatic TLS/SSL certificate resolver supporting HTTPS on configurable ports (default `5443`). Self-healing certificate regeneration via `gen_cert.py` if corruption or mismatch is detected.
+   - Optional proxy mode serves the Flask application over a loopback Waitress listener, with TLS terminated by a same-host reverse proxy.
 5. **Disaster Recovery & Encrypted Backups**:
-   - AES-256-GCM encrypted backup archive export and restoration (`/api/backup/download`, `/api/backup/restore`) securing credentials and system configuration.
+   - Configuration export and restore require an administrator to re-enter their password. New exports encrypt the entire archive with AES-256-GCM and a separate passphrase. The restore accepts legacy archives and preserves tables absent from the archive.
 
 ---
 

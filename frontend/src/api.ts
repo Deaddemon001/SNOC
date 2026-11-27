@@ -45,11 +45,8 @@ export async function apiFetch<T = any>(url: string, opts: ApiFetchOptions = {})
     }
   }
 
-  fetchOpts.signal = controller.signal
-  fetchOpts.credentials = 'include'
-
   try {
-    const r = await fetch(API + url, fetchOpts)
+    const r = await fetch(API + url, { ...fetchOpts, signal: controller.signal, credentials: 'include' })
     if (timeoutId) clearTimeout(timeoutId)
 
     if (r.status === 401) {

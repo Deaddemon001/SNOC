@@ -2,7 +2,7 @@
 Smart NOC Launcher
 Double-click to start all services. Close window to quit.
 """
-import subprocess, sys, os, threading, time, webbrowser, json, urllib.request, ssl
+import subprocess, sys, os, threading, time, webbrowser, urllib.request, ssl
 import noc_config as cfg
 import tkinter as tk
 from tkinter import messagebox
@@ -15,6 +15,10 @@ DASHBOARD_URL = (
     if getattr(cfg, "HTTPS_PORT", 0)
     else f"http://localhost:{getattr(cfg, 'API_PORT', 5000)}"
 )
+HEALTH_BASE_URL = DASHBOARD_URL
+if cfg.PROXY_MODE:
+    HEALTH_BASE_URL = f"http://127.0.0.1:{cfg.API_PORT}"
+    DASHBOARD_URL = cfg.PUBLIC_ORIGIN
 
 SERVICES = [
     ("SNMP Trap Receiver", "trap_receiver.py"),
@@ -46,14 +50,14 @@ def start_service(name, script):
     path    = os.path.join(INSTALL_DIR, script)
     log_dir = os.path.join(INSTALL_DIR, "logs")
     os.makedirs(log_dir, exist_ok=True)
-    log = open(os.path.join(log_dir, name.replace(' ', '_') + '.log'), 'a')
     kwargs = {}
     if sys.platform == 'win32':
         kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
-    p = subprocess.Popen(
-        [PYTHON, path], cwd=INSTALL_DIR,
-        stdout=log, stderr=log, **kwargs
-    )
+    with open(os.path.join(log_dir, name.replace(' ', '_') + '.log'), 'a') as log:
+        p = subprocess.Popen(
+            [PYTHON, '-u', path], cwd=INSTALL_DIR,
+            stdout=log, stderr=log, **kwargs
+        )
     processes[name] = p
 
 def stop_service(name):
@@ -98,6 +102,8 @@ class NOCApp:
         self.root.protocol("WM_DELETE_WINDOW", self.on_quit)
 
         self.consecutive_hangs = {}
+        self.database_ready = None
+        self.stop_database_probe = threading.Event()
 
         # Header
         tk.Label(self.root, text="Smart NOC",
@@ -123,6 +129,8 @@ class NOCApp:
             txt = tk.Label(f, text=name, font=("Courier New", 10), fg="#bbbbbb", bg="#0a1520")
             txt.pack(side="left")
             self.service_labels[name] = lbl
+            if name == "Database Connection":
+                self.database_status_text = txt
 
         # Action Buttons
         btn_frame = tk.Frame(self.root, bg="#0a1520")
@@ -169,11 +177,17 @@ class NOCApp:
             bg="#0a1520").pack(side="bottom")
 
         # Start monitoring loop
+        threading.Thread(target=self.probe_database, daemon=True).start()
         self.update_status()
         
         # Auto-start on launch
         threading.Thread(target=self.auto_start, daemon=True).start()
         self.root.mainloop()
+
+    def probe_database(self):
+        while not self.stop_database_probe.is_set():
+            self.database_ready = cfg.database_ready()
+            self.stop_database_probe.wait(5)
 
     def update_status(self):
         running_count = 0
@@ -185,7 +199,7 @@ class NOCApp:
                 if name == "API and Dashboard":
                     # For API, also check responsiveness
                     try:
-                        health_url = f"{DASHBOARD_URL}/api/health"
+                        health_url = f"{HEALTH_BASE_URL}/api/health"
                         ctx = ssl.create_default_context()
                         ctx.check_hostname = False
                         ctx.verify_mode = ssl.CERT_NONE
@@ -202,7 +216,9 @@ class NOCApp:
                         self.consecutive_hangs[name] = self.consecutive_hangs.get(name, 0) + 1
                     
                     # Auto-restart if hanging for too long (approx 30s)
-                    if self.consecutive_hangs.get(name, 0) >= 6:
+                    if self.database_ready is not True:
+                        self.consecutive_hangs[name] = 0
+                    elif self.consecutive_hangs.get(name, 0) >= 6:
                         print(f"[LAUNCHER] Service {name} is hung. Auto-restarting...")
                         stop_service(name)
                         start_service(name, script)
@@ -213,25 +229,13 @@ class NOCApp:
             else:
                 lbl.config(fg="#ff2d55") # Pink Red
         
-        # Check Database Connection
-        db_lbl = self.service_labels.get("Database Connection")
-        if db_lbl:
-            api_running = (
-                "API and Dashboard" in processes and
-                processes["API and Dashboard"].poll() is None
-            )
-            if api_running:
-                try:
-                    conn = cfg.get_db_connection()
-                    if conn:
-                        db_lbl.config(fg="#39ff14")
-                        conn.close()
-                    else:
-                        db_lbl.config(fg="#ff2d55")
-                except Exception:
-                    db_lbl.config(fg="#ff2d55")
-            else:
-                db_lbl.config(fg="#ff2d55")
+        color, status = {
+            None: ("#ffd60a", "Checking database"),
+            True: ("#39ff14", "Database connected"),
+            False: ("#ff2d55", "Database unavailable"),
+        }[self.database_ready]
+        self.service_labels["Database Connection"].config(fg=color)
+        self.database_status_text.config(text=status)
 
         if running_count == len(SERVICES):
             self.start_btn.config(state="disabled")
@@ -265,6 +269,7 @@ class NOCApp:
             icon="warning"
         )
         if result:
+            self.stop_database_probe.set()
             stop_all()
             self.root.destroy()
 

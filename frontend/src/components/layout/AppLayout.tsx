@@ -25,6 +25,8 @@ import { useTheme } from '../../context/ThemeContext'
 import { SettingsModal } from './SettingsModal'
 import { RestartModal } from './RestartModal'
 import { ShutdownModal } from './ShutdownModal'
+import { apiFetch } from '../../api'
+import { usePolling } from '../../hooks/usePolling'
 
 interface AppLayoutProps {
   currentTab: string
@@ -54,6 +56,16 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ currentTab, onSelectTab, c
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [restartTarget, setRestartTarget] = useState<string | null>(null)
   const [shutdownOpen, setShutdownOpen] = useState(false)
+  const [pendingSyslog, setPendingSyslog] = useState(0)
+  usePolling(async () => {
+    if (!isAdmin) return
+    try {
+      const response = await apiFetch<{ count: number }>('/api/syslog/pending-senders?count=1')
+      setPendingSyslog(response.count)
+    } catch {
+      setPendingSyslog(0)
+    }
+  }, 10000)
 
   const appVersion = (window as any).__APP_VERSION__ || '0.6.0'
 
@@ -86,7 +98,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ currentTab, onSelectTab, c
             </div>
             <div>
               <div className="flex items-center gap-1.5">
-                <span className="font-bold tracking-wider text-base bg-gradient-to-r from-cyan-400 to-emerald-400 bg-clip-text text-transparent">
+                <span className="brand-title font-bold tracking-wider text-base bg-gradient-to-r from-cyan-400 to-emerald-400 bg-clip-text text-transparent">
                   Smart NOC
                 </span>
                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-950/80 text-cyan-400 border border-cyan-800/60">
@@ -132,7 +144,12 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ currentTab, onSelectTab, c
                   </span>
                   <span>{tab.label}</span>
                 </div>
-                {isActive && <div className="w-1.5 h-1.5 rounded-full bg-cyan-400 shadow-glow-cyan" />}
+                {tab.id === 'syslog' && isAdmin && pendingSyslog > 0 ? (
+                  <span aria-live="polite" title={`${pendingSyslog} Syslog senders awaiting approval`}
+                    className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs text-amber-400">
+                    {pendingSyslog}<span className="sr-only"> pending senders</span>
+                  </span>
+                ) : isActive && <div className="w-1.5 h-1.5 rounded-full bg-cyan-400 shadow-glow-cyan" />}
               </button>
             )
           })}
