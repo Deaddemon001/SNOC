@@ -54,7 +54,7 @@ def _decrypt_field(ciphertext: str) -> str:
 import noc_config as _cfg
 from noc_config import DatabaseUnavailable, query_db, execute_db, get_db_connection
 
-APP_VERSION = getattr(_cfg, 'APP_VERSION', '0.5.6.6')
+APP_VERSION = _cfg.APP_VERSION
 
 app = Flask(__name__)
 app.secret_key    = secrets.token_hex(32)  # regenerated each restart
@@ -373,6 +373,12 @@ def init_auth_db():
         value      TEXT DEFAULT '',
         updated_at TEXT
     )''')
+    execute_db(AUTH_DB, """CREATE TABLE IF NOT EXISTS account_activity (
+        id BIGSERIAL PRIMARY KEY, timestamp TEXT NOT NULL,
+        username TEXT NOT NULL, event_type TEXT NOT NULL
+    )""")
+    execute_db(AUTH_DB, "CREATE INDEX IF NOT EXISTS idx_account_activity_time ON account_activity (timestamp DESC, id DESC)")
+    execute_db(AUTH_DB, "CREATE INDEX IF NOT EXISTS idx_account_activity_user_time ON account_activity (username, timestamp DESC, id DESC)")
     execute_db(AUTH_DB, "ALTER TABLE users ADD COLUMN IF NOT EXISTS visible_tabs TEXT DEFAULT ''")
     try:
         execute_db(AUTH_DB, "ALTER TABLE users ADD COLUMN email TEXT DEFAULT ''")
@@ -814,6 +820,7 @@ def get_retention_policies():
         ("ping_results", "timestamp", getattr(_cfg, "PING_RETENTION_DAYS", 15)),
         ("tftp_files", "timestamp", getattr(_cfg, "TFTP_RETENTION_DAYS", 90)),
         ("alert_log", "timestamp", getattr(_cfg, "ALERT_LOG_RETENTION_DAYS", 30)),
+        ("account_activity", "timestamp", 30),
         ("onu_data", "poll_time", getattr(_cfg, "OLT_DATA_RETENTION_DAYS", 30)),
         ("onu_history", "poll_time", getattr(_cfg, "OLT_DATA_RETENTION_DAYS", 30)),
         ("uplink_stats", "poll_time", getattr(_cfg, "OLT_DATA_RETENTION_DAYS", 30)),
@@ -822,6 +829,8 @@ def get_retention_policies():
 
 def run_retention_cleanup():
     for table_name, column_name, retention_days in get_retention_policies():
+        if table_name == 'syslog':
+            continue  # The Syslog collector handles both age and size in batches.
         try:
             days = int(retention_days or 0)
         except Exception:
@@ -877,7 +886,8 @@ def render_vue_index():
         return Response(msg, mimetype='text/html', status=503)
     with open(path, 'r', encoding='utf-8') as f:
         content = f.read()
-    content = content.replace('__APP_VERSION__', APP_VERSION)
+    content = content.replace('v__APP_VERSION__', f'v{APP_VERSION}')
+    content = content.replace("'__APP_VERSION__'", f"'{APP_VERSION}'")
     from flask import Response
     resp = Response(content, mimetype='text/html')
     resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
@@ -916,6 +926,10 @@ def log_user_auth(username, event_type, ip_address, status):
             f.write(f"[{now}] User: {username} | IP: {ip_address} | Event: {event_type} | Status: {status}\n")
     except Exception:
         pass
+
+    if event_type == 'LOGIN' and status in ('FAILED - Invalid username', 'FAILED - Invalid password'):
+        execute_db(AUTH_DB, "INSERT INTO account_activity (timestamp, username, event_type) VALUES (?, ?, 'login_failed')",
+                   (datetime.datetime.now().isoformat(), username[:256]))
 
 _login_attempts = {}
 
@@ -1029,9 +1043,11 @@ def change_password():
 
     new_hash, new_salt = hash_password(new_pass)
     try:
-        changed = query_db(AUTH_DB,
-            "UPDATE users SET password=?, salt=? WHERE username=? AND password=? AND salt=? RETURNING id",
-            (new_hash, new_salt, username, user['password'], user['salt']),
+        changed = query_db(AUTH_DB, """WITH updated AS (
+            UPDATE users SET password=?, salt=? WHERE username=? AND password=? AND salt=? RETURNING username
+        ) INSERT INTO account_activity (timestamp, username, event_type)
+          SELECT ?, username, 'password_changed' FROM updated RETURNING id""",
+            (new_hash, new_salt, username, user['password'], user['salt'], datetime.datetime.now().isoformat()),
             raise_on_error=True, commit=True)
     except DatabaseUnavailable:
         return jsonify({'error': 'Could not save the password. Please try again shortly.'}), 503
@@ -1127,11 +1143,13 @@ def edit_user():
         if len(new_pass) < 6:
             return jsonify({'error': 'Password must be at least 6 characters'}), 400
         hashed, salt = hash_password(new_pass)
-        success = execute_db(
-            AUTH_DB,
-            "UPDATE users SET email=?, role=?, visible_tabs=?, assigned_olts=?, assigned_ping_targets=?, notify_via=?, password=?, salt=? WHERE username=?",
-            (email, role, json.dumps(visible_tabs), json.dumps(assigned_olts), json.dumps(assigned_ping_targets), notify_via, hashed, salt, username)
-        )
+        success = execute_db(AUTH_DB, """WITH updated AS (
+            UPDATE users SET email=?, role=?, visible_tabs=?, assigned_olts=?, assigned_ping_targets=?,
+                notify_via=?, password=?, salt=? WHERE username=? RETURNING username
+        ) INSERT INTO account_activity (timestamp, username, event_type)
+          SELECT ?, username, 'password_changed' FROM updated""",
+            (email, role, json.dumps(visible_tabs), json.dumps(assigned_olts), json.dumps(assigned_ping_targets),
+             notify_via, hashed, salt, username, datetime.datetime.now().isoformat()))
     else:
         success = execute_db(
             AUTH_DB,
@@ -1308,6 +1326,8 @@ def api_storage_stats():
     # Row counts + oldest/newest timestamps for each retention-managed dataset.
     items = []
     for table_name, column_name, _retention_days in get_retention_policies():
+        if table_name == 'account_activity' and session.get('role') != 'admin':
+            continue
         try:
             rows = query_db(
                 AUTH_DB,
@@ -2323,7 +2343,7 @@ def onu_vlan_lookup():
 def onu_pppoe_lookup():
     """Look up ONUs from PostgreSQL onu_configs by PPPoE subscriber ID or landline.
     Strictly DB-only, does not trigger live OLT queries.
-    Payload: { "pppoe": "4290290469" } or { "query": "..." }
+    Payload: { "pppoe": "{ppoe_username}" } or { "query": "service number" }
     """
     d = request.get_json(silent=True) or {}
     q = str(d.get('pppoe', '') or d.get('query', '')).strip()
@@ -3027,6 +3047,32 @@ def alert_log():
     return jsonify(query_db(AUTH_DB,
         "SELECT * FROM alert_log ORDER BY timestamp DESC LIMIT 100"))
 
+
+@app.route('/api/notifications')
+@login_required
+def notifications():
+    user = _get_current_user_payload()
+    admin = user['role'] == 'admin'
+    can_see_alerts = admin or 'alerts' in user['effective_visible_tabs']
+    account_filter = '' if admin else 'WHERE username=?'
+    params = () if admin else (user['username'],)
+    try:
+        rows = query_db(AUTH_DB, f"""WITH account_events AS (
+            SELECT id, timestamp, event_type AS kind, username AS subject,
+                NULL::text AS host, NULL::text AS message, NULL::text AS delivery
+            FROM account_activity {account_filter} ORDER BY timestamp DESC, id DESC LIMIT 30
+        ), network_alerts AS (
+            SELECT id, timestamp, 'alert' AS kind, rule_name AS subject, host, message,
+                CASE WHEN in_app_only THEN 'in_app_only' WHEN sent=1 THEN 'sent' ELSE 'failed' END AS delivery
+            FROM alert_log WHERE ? ORDER BY timestamp DESC NULLS LAST, id DESC LIMIT 30
+        ) SELECT * FROM (SELECT * FROM account_events UNION ALL SELECT * FROM network_alerts) AS feed
+          ORDER BY timestamp DESC NULLS LAST, kind, id DESC LIMIT 30""", (*params, can_see_alerts), raise_on_error=True)
+    except DatabaseUnavailable:
+        return jsonify({'error': 'Notifications are temporarily unavailable.'}), 503
+    response = jsonify(rows)
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
 @app.route('/api/alerts/stats')
 @login_required
 def alert_stats():
@@ -3034,7 +3080,7 @@ def alert_stats():
         "SELECT id,name,source_type,host_match,exclude_hosts,text_match,to_email,notify_via,hit_count,last_hit,enabled FROM alert_rules ORDER BY hit_count DESC")
     
     total_sent_rows = query_db(AUTH_DB, "SELECT COUNT(*) as count FROM alert_log WHERE sent=1")
-    total_failed_rows = query_db(AUTH_DB, "SELECT COUNT(*) as count FROM alert_log WHERE sent=0")
+    total_failed_rows = query_db(AUTH_DB, "SELECT COUNT(*) as count FROM alert_log WHERE sent=0 AND NOT in_app_only")
     
     total_sent = total_sent_rows[0]['count'] if total_sent_rows else 0
     total_failed = total_failed_rows[0]['count'] if total_failed_rows else 0

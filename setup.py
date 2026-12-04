@@ -8,7 +8,7 @@ from pathlib import Path
 import noc_config as cfg
 
 APP_NAME    = "SmartNOC"
-APP_VERSION = getattr(cfg, "APP_VERSION", "0.6.0")
+APP_VERSION = cfg.APP_VERSION
 INSTALL_DIR = r"C:\SmartNOC"
 DASHBOARD_URL = "https://localhost:5443"
 SERVICES = [

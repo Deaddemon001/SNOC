@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { Search, X, Radio, Activity, Compass, Gauge, AlertCircle, Zap, RefreshCw, Wifi, WifiOff, Layers, Cpu, User, Phone, FileText } from 'lucide-react'
+import { Search, X, Radio, Activity, Compass, Gauge, AlertCircle, Zap, RefreshCw, Wifi, WifiOff, Layers, Cpu, User, Phone, FileText, History } from 'lucide-react'
 import { Line } from 'react-chartjs-2'
 import {
   Chart as ChartJS,
@@ -15,6 +15,34 @@ import { useTheme } from '../context/ThemeContext'
 import { StatusMessage } from '../components/shared/StatusMessage'
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Filler, Tooltip)
+
+type RecentSearch =
+  | { mode: 'serial' | 'pppoe'; query: string }
+  | { mode: 'vlan'; query: string; oltId: string; oltLabel: string }
+
+const recentSearchLimit = 10
+
+function recentSearchId(search: RecentSearch) {
+  const query = search.mode === 'vlan' ? search.query : search.query.toLowerCase()
+  return JSON.stringify([search.mode, query, search.mode === 'vlan' ? search.oltId : ''])
+}
+
+function readRecentSearches(key: string): RecentSearch[] | undefined {
+  try {
+    const entries: unknown = JSON.parse(window.localStorage.getItem(key) ?? '[]')
+    if (!Array.isArray(entries)) return []
+    return entries.filter((entry): entry is RecentSearch =>
+      typeof entry?.query === 'string' && Boolean(entry.query.trim()) && (
+        entry.mode === 'serial' || entry.mode === 'pppoe' || (
+          entry.mode === 'vlan' && typeof entry.oltId === 'string' && Boolean(entry.oltId) &&
+          typeof entry.oltLabel === 'string'
+        )
+      )
+    ).slice(0, recentSearchLimit)
+  } catch {
+    return undefined
+  }
+}
 
 interface LiveResult {
   success: boolean
@@ -34,8 +62,10 @@ interface LiveResult {
   error?: string
 }
 
-export const OntLookupView: React.FC = () => {
+export const OntLookupView: React.FC<{ username: string }> = ({ username }) => {
   const { theme } = useTheme()
+  const historyKey = `snoc_ont_recent_searches:${username}`
+  const [recentSearches, setRecentSearches] = useState(() => readRecentSearches(historyKey) ?? [])
 
   // Search mode state: 'serial' | 'vlan' | 'pppoe'
   const [searchMode, setSearchMode] = useState<'serial' | 'vlan' | 'pppoe'>('serial')
@@ -69,8 +99,8 @@ export const OntLookupView: React.FC = () => {
       const data = await apiFetch('/api/olt/profiles')
       const list = Array.isArray(data) ? data : []
       setOltProfiles(list)
-      if (list.length > 0 && !selectedOltId) {
-        setSelectedOltId(String(list[0].id))
+      if (list.length > 0) {
+        setSelectedOltId(current => current || String(list[0].id))
       }
     } catch (_) {}
   }
@@ -79,9 +109,39 @@ export const OntLookupView: React.FC = () => {
     loadOltProfiles()
   }, [])
 
-  const handleSerialSearch = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault()
-    const sn = serial.trim()
+  useEffect(() => {
+    function syncHistory(event: StorageEvent) {
+      if (event.key === historyKey || event.key === null) {
+        setRecentSearches(readRecentSearches(historyKey) ?? [])
+      }
+    }
+    window.addEventListener('storage', syncHistory)
+    return () => window.removeEventListener('storage', syncHistory)
+  }, [historyKey])
+
+  const rememberSearch = (search: RecentSearch) => {
+    const id = recentSearchId(search)
+    const previous = readRecentSearches(historyKey) ?? recentSearches
+    const next = [search, ...previous.filter(entry => recentSearchId(entry) !== id)].slice(0, recentSearchLimit)
+    setRecentSearches(next)
+    try {
+      window.localStorage.setItem(historyKey, JSON.stringify(next))
+    } catch {
+      // Keep history available in this view when browser storage is unavailable.
+    }
+  }
+
+  const clearHistory = () => {
+    setRecentSearches([])
+    try {
+      window.localStorage.removeItem(historyKey)
+    } catch {
+      // The in-memory history has already been cleared.
+    }
+  }
+
+  const handleSerialSearch = async (query: string) => {
+    const sn = query.trim()
     if (!sn) {
       setStatusMsg({ text: 'Please enter an ONT serial number.', ok: false })
       return
@@ -92,6 +152,7 @@ export const OntLookupView: React.FC = () => {
     setLiveError('')
     try {
       const data = await apiFetch(`/api/onu/history?serial_no=${encodeURIComponent(sn)}`)
+      rememberSearch({ mode: 'serial', query: sn })
       const list = Array.isArray(data) ? data : []
       setRows(list)
       if (!list.length) {
@@ -106,33 +167,44 @@ export const OntLookupView: React.FC = () => {
     }
   }
 
-  const handleVlanSearch = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault()
-    const vlan = vlanId.trim()
+  const handleVlanSearch = async (query: string, oltId: string, fromHistory = false) => {
+    const vlan = query.trim()
     if (!vlan) {
       setStatusMsg({ text: 'Please enter a VLAN number.', ok: false })
       return
     }
-    if (!selectedOltId) {
+    if (!oltId) {
       setStatusMsg({ text: 'Please select an OLT profile.', ok: false })
       return
     }
 
-    const olt = oltProfiles.find(p => String(p.id) === String(selectedOltId))
     setLoading(true)
     setStatusMsg({ text: '', ok: false })
     setLiveResult(null)
     setLiveError('')
 
     try {
-      const res = await apiPost('/api/onu/vlan_lookup', {
-        olt_id: selectedOltId,
+      const profiles = fromHistory ? await apiFetch('/api/olt/profiles') : oltProfiles
+      const availableProfiles = Array.isArray(profiles) ? profiles : []
+      const olt = availableProfiles.find(p => String(p.id) === oltId)
+      if (fromHistory) {
+        setOltProfiles(availableProfiles)
+        if (!olt) {
+          setSelectedOltId('')
+          setStatusMsg({ text: 'The saved OLT profile is no longer available. Select an OLT to search this VLAN.', ok: false })
+          return
+        }
+      }
+
+      const res = await apiPost('/api/onu/vlan_lookup', fromHistory ? { olt_id: oltId, vlan_id: vlan } : {
+        olt_id: oltId,
         olt_name: olt?.name || '',
         olt_ip: olt?.ip || '',
-        vlan_id: vlan
+        vlan_id: vlan,
       })
 
       if (res.success) {
+        rememberSearch({ mode: 'vlan', query: vlan, oltId, oltLabel: olt?.name || olt?.ip || `OLT ${oltId}` })
         const list = Array.isArray(res.onus) ? res.onus : []
         setRows(list)
         if (!list.length) {
@@ -150,9 +222,8 @@ export const OntLookupView: React.FC = () => {
     }
   }
 
-  const handlePppoeSearch = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault()
-    const q = pppoeQuery.trim()
+  const handlePppoeSearch = async (query: string) => {
+    const q = query.trim()
     if (!q) {
       setStatusMsg({ text: 'Please enter a PPPoE username or subscriber phone number.', ok: false })
       return
@@ -162,6 +233,7 @@ export const OntLookupView: React.FC = () => {
     setLiveResult(null)
     try {
       const res = await apiPost('/api/onu/pppoe_lookup', { pppoe: q })
+      if (res.success) rememberSearch({ mode: 'pppoe', query: q })
       const list = Array.isArray(res.results) ? res.results : []
       setRows(list)
       if (!list.length) {
@@ -202,7 +274,7 @@ export const OntLookupView: React.FC = () => {
       if (res.success) {
         setPollConfigMsg(`Config poll complete! ${res.saved ?? 0} ONT configs saved to database.`)
         if (pppoeQuery.trim()) {
-          handlePppoeSearch()
+          handlePppoeSearch(pppoeQuery)
         }
       } else {
         setPollConfigMsg(`Config poll failed: ${res.error || 'Unknown error'}`)
@@ -224,6 +296,22 @@ export const OntLookupView: React.FC = () => {
     setStatusMsg({ text: '', ok: false })
     setLiveResult(null)
     setLiveError('')
+  }
+
+  const replaySearch = (search: RecentSearch) => {
+    handleClear()
+    setSearchMode(search.mode)
+    if (search.mode === 'vlan') {
+      setVlanId(search.query)
+      setSelectedOltId(search.oltId)
+      void handleVlanSearch(search.query, search.oltId, true)
+    } else if (search.mode === 'serial') {
+      setSerial(search.query)
+      void handleSerialSearch(search.query)
+    } else {
+      setPppoeQuery(search.query)
+      void handlePppoeSearch(search.query)
+    }
   }
 
   const handleGetLiveStatus = async () => {
@@ -393,7 +481,10 @@ export const OntLookupView: React.FC = () => {
 
         {/* Search Mode Forms */}
         {searchMode === 'serial' ? (
-          <form onSubmit={handleSerialSearch} className="flex flex-col sm:flex-row gap-3">
+          <form onSubmit={event => {
+            event.preventDefault()
+            void handleSerialSearch(serial)
+          }} className="flex flex-col sm:flex-row gap-3">
             <div className="relative flex-1">
               <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
@@ -423,14 +514,17 @@ export const OntLookupView: React.FC = () => {
           </form>
         ) : searchMode === 'pppoe' ? (
           <div className="space-y-3">
-            <form onSubmit={handlePppoeSearch} className="flex flex-col sm:flex-row gap-3">
+            <form onSubmit={event => {
+              event.preventDefault()
+              void handlePppoeSearch(pppoeQuery)
+            }} className="flex flex-col sm:flex-row gap-3">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={pppoeQuery}
                   onChange={e => setPppoeQuery(e.target.value)}
-                  placeholder="Enter PPPoE username or landline/phone (e.g. 4290290469, pe4290290469_sid@ftth.bsnl.in...)"
+                  placeholder="Enter {ppoe_username} or service number"
                   className="w-full bg-slate-950/80 border border-slate-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500 font-mono"
                 />
               </div>
@@ -486,7 +580,10 @@ export const OntLookupView: React.FC = () => {
             )}
           </div>
         ) : (
-          <form onSubmit={handleVlanSearch} className="flex flex-col sm:flex-row gap-3">
+          <form onSubmit={event => {
+            event.preventDefault()
+            void handleVlanSearch(vlanId, selectedOltId)
+          }} className="flex flex-col sm:flex-row gap-3">
             {/* Select OLT */}
             <div className="min-w-[200px]">
               <select
@@ -494,6 +591,7 @@ export const OntLookupView: React.FC = () => {
                 onChange={e => setSelectedOltId(e.target.value)}
                 className="w-full bg-slate-950/80 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm text-cyan-300 focus:outline-none focus:border-cyan-500 font-mono"
               >
+                {(!selectedOltId || oltProfiles.length === 0) && <option value="">Select an OLT</option>}
                 {oltProfiles.map(p => (
                   <option key={p.id} value={p.id}>
                     {p.name || p.ip} ({p.ip})
@@ -534,6 +632,45 @@ export const OntLookupView: React.FC = () => {
         )}
 
         <StatusMessage msg={statusMsg.text} ok={statusMsg.ok} />
+
+        {recentSearches.length > 0 && (
+          <section aria-labelledby="ont-recent-searches" className="space-y-2 border-t border-slate-800 pt-3">
+            <div className="flex items-center justify-between gap-3">
+              <h3 id="ont-recent-searches" className="flex items-center gap-2 text-xs font-bold text-slate-300">
+                <History aria-hidden="true" className="h-4 w-4 text-cyan-400" />
+                Recent searches
+              </h3>
+              <button
+                type="button"
+                onClick={clearHistory}
+                disabled={loading || pollConfigLoading}
+                className="rounded px-2 py-1 text-xs text-slate-400 hover:text-slate-100 focus-visible:outline focus-visible:outline-cyan-400 disabled:opacity-50"
+              >
+                Clear history
+              </button>
+            </div>
+            <ul className="flex flex-wrap gap-2">
+              {recentSearches.map(search => {
+                const modeLabel = search.mode === 'serial' ? 'Serial' : search.mode === 'pppoe' ? 'PPPoE / Phone' : 'VLAN'
+                const detail = search.mode === 'vlan' ? `${search.query} · ${search.oltLabel}` : search.query
+                return (
+                  <li key={recentSearchId(search)} className="max-w-full">
+                    <button
+                      type="button"
+                      onClick={() => replaySearch(search)}
+                      disabled={loading || liveLoading || pollConfigLoading}
+                      title={`${modeLabel} ${detail}`}
+                      className="flex max-w-full items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-1.5 text-xs text-slate-100 hover:border-cyan-500 focus-visible:outline focus-visible:outline-cyan-400 disabled:opacity-50"
+                    >
+                      <span className="shrink-0 text-slate-400">{modeLabel}</span>
+                      <span className="truncate font-mono">{detail}</span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
+        )}
       </div>
 
       {/* KPI Cards + Live Status */}

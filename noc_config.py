@@ -1,5 +1,5 @@
 """
-Smart NOC v0.6.0 - Central Configuration
+Smart NOC - Central Configuration
 Edit this file to change ports and paths.
 All scripts read from this file - restart Smart NOC after any change.
 """
@@ -7,7 +7,7 @@ import os
 import queue
 import threading
 
-APP_VERSION = "0.6.1"
+APP_VERSION = "0.6.2"
 
 try:
     import psycopg2
@@ -274,6 +274,8 @@ PING_INTERVAL_SECS = 10
 # Admins can override these from the dashboard Settings menu (stored in noc_settings).
 TRAP_RETENTION_DAYS = 30
 SYSLOG_RETENTION_DAYS = 7
+SYSLOG_ROTATE_AT_BYTES = 200_000_000
+SYSLOG_KEEP_BYTES = 100_000_000
 PING_RETENTION_DAYS = 15
 TFTP_RETENTION_DAYS = 90
 ALERT_LOG_RETENTION_DAYS = 30

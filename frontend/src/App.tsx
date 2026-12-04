@@ -18,7 +18,7 @@ import { ShutdownModal } from './components/layout/ShutdownModal'
 import { RadioTower } from 'lucide-react'
 
 export const App: React.FC = () => {
-  const { isAuthenticated, loading, visibleTabs, isAdmin } = useAuth()
+  const { username, isAuthenticated, loading, visibleTabs, isAdmin } = useAuth()
 
   const [currentTab, setCurrentTab] = useState<string>(() => {
     return localStorage.getItem('snoc_active_tab') || 'dashboard'
@@ -79,7 +79,7 @@ export const App: React.FC = () => {
       case 'uplink':
         return <UplinkTrafficView />
       case 'ont':
-        return <OntLookupView />
+        return <OntLookupView key={username} username={username} />
       case 'logs':
         return <LogsView />
       case 'users':

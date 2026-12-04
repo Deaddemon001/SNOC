@@ -2,13 +2,15 @@
 
 ---
 
-## [Unreleased] - Bug Fixes & ONT Lookup via VLAN Feature
+## v0.6.2 - ONT Lookup History, VLAN Lookup & Bug Fixes
 
 ### Added
+- Added a dashboard notification bell for dispatched and in-app network alerts, failed sign-ins, and password changes. Account activity is scoped to the signed-in user or available across accounts to administrators.
+- Added one-click replay for the last 10 distinct ONT searches across serial, PPPoE/phone, and OLT VLAN modes. History persists per account in the browser and can be cleared from ONT Lookup.
 - Added an administrator Syslog sender approval inbox and pending count. New events and alerts require an approved source and hostname pair.
 - Added opt-in Waitress hosting behind a same-host HTTPS reverse proxy, secure cookies and origin checks, and a configurable private collector interface.
 - **Database-First PPPoE / Landline ONT Lookup (`POST /api/onu/pppoe_lookup`)**:
-  - Search ONTs by PPPoE subscriber username (e.g. `pe4290290469_sid@ftth.bsnl.in`) or numeric subscriber phone number (e.g. `4290290469`).
+  - Search ONTs by `{ppoe_username}` or a numeric service number.
   - Queries strictly against the PostgreSQL `onu_configs` table with `LATERAL JOIN` to latest `onu_data` optical readings — zero live OLT CLI queries during search.
   - Added "By PPPoE / Phone" search mode in `OntLookupView.tsx` with detailed results table (Subscriber/PPPoE, Description, WAN VLAN, Optical Rx, Distance, OLT, PON/ONU, Serial, Profiles) and instant KPI cards.
 - **Manual "Poll Config" Button in Registered OLTs**:
@@ -31,6 +33,7 @@
   - Enables viewing any past historical poll snapshot for an OLT via `/api/olt/poll_dates` and `/api/olt/poll_times`.
 
 ### Changed
+- Syslog stores events only when they match an enabled Syslog alert rule. Background retention preserves the configured age limit and trims the oldest live data from 200 MB to 100 MB. A read-only preview shows the first cleanup's estimated impact.
 - **Deprecated and Retired Legacy UI Fallback**: The application now exclusively delivers the modern React 19 Single-Page Application (`frontend/dist/`). Cleaned up routing in `api.py` so `/` and `/login` serve the React SPA directly without dual-mode fallback logic, rendering a friendly administrator guidance page if assets are ever missing.
 - **Top Bar & Settings Simplification**: Removed the `⏮ Legacy UI` switcher button from `AppLayout.tsx` and the legacy dashboard switcher block from `SettingsModal.tsx`.
 - **Packaging Simplification**: Removed `dashboard.html` and `login.html` from `setup.py` copy list, relying purely on `frontend/dist/`.
@@ -40,6 +43,7 @@
 - **Legacy Route Flags**: Retired `/?legacy=1` URL query parameter handling and obsolete `render_versioned_html` helper in `api.py`.
 
 ### Fixed
+- Corrected version rendering in the dashboard and login screen and removed subscriber identifiers from ONT Lookup examples.
 - Fixed self-service password updates and made the form available in Settings to all signed-in users. Password or role changes invalidate older sessions.
 - Restricted backup operations to reauthenticated administrators, encrypted new exports with a separate passphrase, and preserved OLT IDs and job references on restore.
 - Preserved installed runtime settings when applying a Windows installer upgrade. Existing Syslog approvals and OLT configuration carry over.

@@ -71,6 +71,7 @@ def init_alert_db():
         error      TEXT DEFAULT ''
     )''')
     execute_db(ALERT_DB, "CREATE INDEX IF NOT EXISTS idx_alert_log_timestamp ON alert_log (timestamp DESC)")
+    execute_db(ALERT_DB, "ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS in_app_only BOOLEAN NOT NULL DEFAULT FALSE")
 
     execute_db(ALERT_DB, '''CREATE TABLE IF NOT EXISTS telegram_config (
         id        INTEGER PRIMARY KEY,
@@ -511,46 +512,42 @@ def _should_send_channel(notify_via, channel):
 
 
 # ── ALERT DISPATCHING (GLOBAL / DIRECT) ───────────────────────────────────────
-def process_alert(hostname, message, timestamp):
-    """Called by syslog_server for every incoming message"""
-    rules = get_rules()
-    if not rules:
-        return
-
+def process_alert(hostname, message, timestamp, matching_rules):
+    """Dispatch and record the same rules that matched during Syslog ingestion."""
     ec = get_email_config()
     tc = get_telegram_config()
     dc = get_discord_config()
     email_enabled   = bool(ec.get('enabled'))
     tg_enabled      = bool(tc.get('enabled')) and bool(tc.get('bot_token')) and bool(tc.get('chat_id'))
     discord_enabled = bool(dc.get('enabled')) and bool(dc.get('webhook_url'))
-    if not email_enabled and not tg_enabled and not discord_enabled:
-        return
-
-    for rule in rules:
-        if not match_rule(rule, hostname, message, 'syslog'):
-            continue
-
-        subject, plain_body, html_body, discord_embed, tg_text = build_alert_payloads(
-            rule, hostname, '', message, timestamp, severity='', status=''
-        )
+    for rule in matching_rules:
         sent = False
         errors = []
         notify_via = (rule.get('notify_via') or 'both').strip()
         sent_channels = []
+        use_email = email_enabled and _should_send_channel(notify_via, 'email')
+        use_telegram = tg_enabled and _should_send_channel(notify_via, 'telegram')
+        use_discord = discord_enabled and _should_send_channel(notify_via, 'discord')
+        rule_emails = []
+        if use_email:
+            rule_emails = [em.strip() for em in re.split(r'[\n,;]', rule.get('to_email') or '') if em.strip()]
+        in_app_only = not (rule_emails or use_telegram or use_discord)
+        if not in_app_only:
+            subject, plain_body, html_body, discord_embed, tg_text = build_alert_payloads(
+                rule, hostname, '', message, timestamp, severity='', status=''
+            )
 
         # ── 1. Email Channel ──────────────────────────────────────────
-        rule_emails = [em.strip() for em in re.split(r'[\n,;]', rule.get('to_email') or '') if em.strip()]
-        if email_enabled and _should_send_channel(notify_via, 'email') and rule_emails:
-            for recipient in rule_emails:
-                ok, err = send_email(recipient, subject, plain_body, ec, html_body=html_body)
-                if ok:
-                    sent = True
-                    sent_channels.append(f"Email:{recipient}")
-                else:
-                    errors.append(f"Email({recipient}): {err}")
+        for recipient in rule_emails:
+            ok, err = send_email(recipient, subject, plain_body, ec, html_body=html_body)
+            if ok:
+                sent = True
+                sent_channels.append(f"Email:{recipient}")
+            else:
+                errors.append(f"Email({recipient}): {err}")
 
         # ── 2. Telegram Channel ───────────────────────────────────────
-        if tg_enabled and _should_send_channel(notify_via, 'telegram'):
+        if use_telegram:
             ok, err = send_telegram(tc.get('bot_token', ''), tc.get('chat_id', ''), tg_text)
             if ok:
                 sent = True
@@ -559,7 +556,7 @@ def process_alert(hostname, message, timestamp):
                 errors.append(f"Telegram: {err}")
 
         # ── 3. Discord Channel ────────────────────────────────────────
-        if discord_enabled and _should_send_channel(notify_via, 'discord'):
+        if use_discord:
             ok, err = send_discord(dc.get('webhook_url', ''), '', embed=discord_embed)
             if ok:
                 sent = True
@@ -569,21 +566,23 @@ def process_alert(hostname, message, timestamp):
 
         # ── 4. Logging & Counters ─────────────────────────────────────
         now = time.strftime('%Y-%m-%dT%H:%M:%S')
-        recipients_logged = ', '.join(sent_channels) if sent_channels else (rule.get('to_email') or 'None')
+        recipients_logged = ', '.join(sent_channels)
+        if not recipients_logged and not in_app_only:
+            recipients_logged = rule.get('to_email') or 'None'
         error_msg = '; '.join(errors) if errors else ''
 
         execute_db(ALERT_DB, """INSERT INTO alert_log
-            (timestamp,rule_id,rule_name,host,message,to_email,sent,error)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (timestamp,rule_id,rule_name,host,message,to_email,sent,error,in_app_only)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (now, rule['id'], rule['name'], hostname,
-             message, recipients_logged, 1 if sent else 0, error_msg))
+             message, recipients_logged, 1 if sent else 0, error_msg, in_app_only))
         execute_db(ALERT_DB, """UPDATE alert_rules SET
             hit_count=hit_count+1, last_hit=%s WHERE id=%s""",
             (now, rule['id']))
 
         if sent:
             print(f"[ALERT] Sent: {rule['name']} -> {recipients_logged}")
-        else:
+        elif not in_app_only:
             print(f"[ALERT] Failed: {rule['name']} -> {error_msg}")
 
 

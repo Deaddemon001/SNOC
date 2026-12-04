@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { RadioTower, Lock, User, ArrowRight, ShieldCheck, AlertCircle } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
+import { appVersion } from '../appVersion'
 
 export const LoginView: React.FC = () => {
   const { login } = useAuth()
@@ -9,8 +10,6 @@ export const LoginView: React.FC = () => {
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-
-  const appVersion = (window as any).__APP_VERSION__ || '0.6.0'
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()

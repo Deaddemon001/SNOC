@@ -1,9 +1,9 @@
 @echo off
-title Smart NOC v0.6.0
+title Smart NOC v0.6.2
 color 0B
 echo.
 echo  ==========================================
-echo   Smart NOC v0.6.0 - Starting Services
+echo   Smart NOC v0.6.2 - Starting Services
 echo  ==========================================
 echo.
 

@@ -1,5 +1,5 @@
 # Smart NOC — Software Architecture Document
-**Application Version:** `v0.6.0`  
+**Application Version:** `v0.6.2`\
 **Target Environment:** Windows 10 / 11 / Windows Server (24x7 Headless / Desktop Operation)  
 **Database Engine:** PostgreSQL 12+  
 **Primary Stack:** Python 3.10+ / Flask / React 19 / TypeScript / Tailwind CSS / Chart.js 4  

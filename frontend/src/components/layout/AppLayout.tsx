@@ -23,10 +23,12 @@ import {
 import { useAuth, ALL_TABS, roleLabel } from '../../context/AuthContext'
 import { useTheme } from '../../context/ThemeContext'
 import { SettingsModal } from './SettingsModal'
+import { NotificationsModal } from './NotificationsModal'
 import { RestartModal } from './RestartModal'
 import { ShutdownModal } from './ShutdownModal'
 import { apiFetch } from '../../api'
 import { usePolling } from '../../hooks/usePolling'
+import { appVersion } from '../../appVersion'
 
 interface AppLayoutProps {
   currentTab: string
@@ -54,6 +56,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ currentTab, onSelectTab, c
 
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [restartTarget, setRestartTarget] = useState<string | null>(null)
   const [shutdownOpen, setShutdownOpen] = useState(false)
   const [pendingSyslog, setPendingSyslog] = useState(0)
@@ -67,7 +70,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ currentTab, onSelectTab, c
     }
   }, 10000)
 
-  const appVersion = (window as any).__APP_VERSION__ || '0.6.0'
 
   const activeTabs = ALL_TABS.filter(t => (isAdmin ? true : visibleTabs.includes(t.id)))
   const currentTabObj = ALL_TABS.find(t => t.id === currentTab) || ALL_TABS[0]
@@ -213,6 +215,16 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ currentTab, onSelectTab, c
 
           {/* Actions & Utilities */}
           <div className="flex items-center gap-2 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => setNotificationsOpen(true)}
+              title="Notifications"
+              aria-label="Notifications"
+              aria-haspopup="dialog"
+              className="rounded-lg border border-transparent p-2 text-slate-400 transition-colors hover:border-slate-800 hover:bg-slate-900 hover:text-slate-100 focus-visible:outline focus-visible:outline-cyan-400"
+            >
+              <Bell aria-hidden="true" className="h-4 w-4" />
+            </button>
             {/* Settings button */}
             <button
               onClick={() => setSettingsOpen(true)}
@@ -240,6 +252,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ currentTab, onSelectTab, c
       </div>
 
       {/* Modals */}
+      {notificationsOpen && <NotificationsModal key={username} onClose={() => setNotificationsOpen(false)} />}
       {settingsOpen && (
         <SettingsModal
           onClose={() => setSettingsOpen(false)}

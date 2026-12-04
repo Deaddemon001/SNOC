@@ -641,9 +641,9 @@ export const AlertsView: React.FC = () => {
                     <td className="py-2.5 px-4 text-slate-300">{l.host || '-'}</td>
                     <td className="py-2.5 px-4">
                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                        l.sent ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' : 'bg-rose-500/10 text-rose-400 border-rose-500/30'
+                        l.in_app_only ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30' : l.sent ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' : 'bg-rose-500/10 text-rose-400 border-rose-500/30'
                       }`}>
-                        {l.sent ? 'SENT' : 'FAILED'}
+                        {l.in_app_only ? 'IN-APP ONLY' : l.sent ? 'SENT' : 'FAILED'}
                       </span>
                     </td>
                     <td className="py-2.5 px-4 text-slate-400 truncate max-w-md" title={l.message}>{l.message || l.error || '-'}</td>

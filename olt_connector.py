@@ -1,5 +1,5 @@
 """
-Smart NOC v0.6.0 - OLT Connector
+Smart NOC - OLT Connector
 SSH and Telnet client for V1600G1/G1B OLTs.
 Collects ONU state and uplink traffic from Vsol GPON OLT.
 """
@@ -1947,7 +1947,7 @@ def poll_onu_running_configs(profile: dict, ports=None, progress_callback=None):
 def pppoe_lookup_from_db(query: str) -> list:
     """
     Search onu_configs by PPPoE ID or numeric subscriber ID (landline).
-    Accepts full strings like 'pe4290290469_sid@ftth.bsnl.in' or numeric '4290290469'.
+    Accepts a PPPoE username ({ppoe_username}) or a numeric service number.
     Returns list of matching rows joined with latest onu_data optical readings.
     """
     q = str(query).strip()

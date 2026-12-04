@@ -1,8 +1,8 @@
-# Smart NOC v0.6.1
+# Smart NOC v0.6.2
 
 Smart NOC is a Windows-first network operations application for ISP and OLT environments. It combines a web dashboard, PostgreSQL-backed monitoring data, trap/syslog/TFTP collectors, OLT polling, ping monitoring, alerts, user management, and operational tools in one package.
 
-This repository contains the full desktop/server application used by SNOC v0.6.1
+This repository contains the full desktop/server application used by SNOC v0.6.2.
 
 ## What the App Does
 
@@ -79,6 +79,9 @@ Smart NOC is built around one main dashboard and several background services:
 - **Real-Time Status Engine**: Live device status calculation (<60s Receiving, 1–5m Standby, >5m Offline).
 - **Sender approval**: Administrators see a pending count beside **Syslog** and can review the source IP, reported hostname, and first and last seen times in **Pending Syslog Senders**. Existing approved source and hostname pairs carry over. A different source claiming the same hostname requires review.
 - Only approved source and hostname pairs can create new Syslog events and trigger Syslog alert rules. Pending metadata is capped at 500 records and expires after seven days of inactivity. Restrict UDP Syslog to trusted networks or a private tunnel.
+- The collector stores a Syslog event when it matches an enabled Syslog alert rule. Approved devices still update their receiving status when an event is skipped. Use a port up/down rule for each device or group you want to monitor.
+- Syslog keeps up to seven days by default. At 200 MB of live event data, background cleanup removes the oldest events in batches until 100 MB or less remains. The collector logs the event count and before/after live bytes for each size rotation.
+- Before upgrading a populated instance, run `python syslog_server.py --retention-preview` from the updated source with the instance's database configuration. It reports live event bytes, physical PostgreSQL allocation, and the estimated number of events to remove. PostgreSQL can reuse space from deleted rows, so physical allocation may stay higher than live event data.
 
 ### Access & User Management
 
@@ -88,6 +91,7 @@ Smart NOC is built around one main dashboard and several background services:
 - Per-user visible tab permissions for non-admin viewers
 - Global tab enable/disable controls from Settings
 - Signed-in users can change their password in **Settings → Change Password**.
+- The header bell opens **Recent notifications**. It shows failed sign-ins and password changes for the signed-in account, or account activity across SNOC for administrators. Users with access to **Alert Rules** also see recent network alerts and their delivery status, including events recorded in the app when no external channel was used.
 - Admins can export and restore configuration in **User Admin** after entering their current password. New exports use AES-256-GCM with a separate backup passphrase. Save that passphrase for recovery. Old configuration exports remain readable under the original PostgreSQL password if their credential fields were encrypted.
 
 ### Monitoring and Collection
@@ -100,7 +104,8 @@ Smart NOC is built around one main dashboard and several background services:
 - TFTP backup receiver with MAC mapping for NAT gateways
 - Log viewer for local service logs with tail and search
 - ONT lookup by GPON serial number, subscriber phone/PPPoE username, or OLT VLAN ID (`POST /api/onu/pppoe_lookup`, `POST /api/onu/vlan_lookup`) with full serial display, optical distance formatting (m/km), and Rx power curves
-- **Database-First PPPoE / Subscriber ONT Search**: Search ONTs by PPPoE username (e.g. `pe4290290469_sid@ftth.bsnl.in`) or numeric subscriber phone number (e.g. `4290290469`). Evaluated entirely against PostgreSQL `onu_configs` joined with optical telemetry — zero CLI overhead during search.
+- ONT Lookup keeps the 10 most recent distinct searches per signed-in account in the current browser profile. Select a recent search to run it again, or use **Clear history** to remove the saved searches.
+- **Database-First PPPoE / Subscriber ONT Search** accepts `{ppoe_username}` or a numeric service number. It queries PostgreSQL `onu_configs` with optical telemetry.
 - **Real-time Live ONT status interrogation**: Query live hardware directly from the ONT Lookup tab via `POST /api/onu/live_status` for real-time link status, optical Rx/Tx power, distance, uptime, and firmware
 - **ONT Search via OLT VLAN**: Select an OLT profile and query OLT MAC address table by VLAN ID (`show mac address-table vlan <vlan>`) to correlate learned MACs on GPON ports with ONU inventory, optical levels, and display the Learned MAC in results. Supports standard 2-char MAC formats, VSOL 4-char MAC formats (`14a7:2b41:38fb`), and bare GPON port correlation.
 
@@ -143,10 +148,11 @@ Smart NOC is built around one main dashboard and several background services:
 - Session timeout control
 - HTTPS support with generated certificate files
 
-## Current v0.6.1 Highlights
+## Current v0.6.2 Highlights
 
 This version includes:
 
+- **ONT Lookup History** provides one-click replay for the last 10 distinct searches in the current browser profile for each signed-in account.
 - **Real-Time Live ONT Status & Diagnostic Inspector**: On-demand real-time OLT hardware interrogation directly from the ONT Lookup tab (`POST /api/onu/live_status` & `fetch_single_onu_live`). Provides live online/offline state, optical Rx/Tx dBm attenuation, fiber distance, and firmware info with instant visual feedback.
 - **Extended Polling & Live Query Resilience**: 180s timeout handling with proper AbortSignal chaining for long-running OLT SSH/Telnet operations and targeted ONT live queries.
 - **Ping Monitor Reachability & Reliability Upgrades**: 5-second ICMP ping timeout, automatic TCP reachability fallback (probing ports 80/443/22/8080) for hosts with ICMP blocked/deprioritized, and 1-ping recovery from flap dampening lockout.
@@ -221,7 +227,7 @@ The dashboard can update listener ports from Settings, and a restart is required
 
 ## Database
 
-Smart NOC v0.6.1 is purely PostgreSQL-based.
+Smart NOC v0.6.2 is purely PostgreSQL-based.
 
 Default app DB values:
 
@@ -332,7 +338,7 @@ Planned next-step items:
 
 ## License / Project Status
 
-This repository currently reflects an active in-house operational application build, versioned as Smart NOC v0.6.1.
+This repository currently reflects an active in-house operational application build, versioned as Smart NOC v0.6.2.
 
 - `START_NOC.bat` starts SNMP, syslog, and API in background console windows
 - `STOP_NOC.bat` stops the console-window processes

@@ -3,15 +3,18 @@ Smart NOC v0.6.0 - Syslog Server
 Listens on UDP port defined in noc_config.py (default 514)
 Change SYSLOG_PORT in noc_config.py to use a custom port
 """
-import socket, datetime, threading, re, time
+import socket, datetime, threading, re, time, sys
 import noc_config as cfg
 from noc_config import execute_db, query_db
-from alert_engine import process_alert
 
 DB_PATH     = cfg.SYSLOG_DB
 SYSLOG_PORT = cfg.SYSLOG_PORT
 OFFLINE_S   = cfg.OFFLINE_AFTER_SECS
 writer = cfg.CollectorWriter("Syslog")
+
+# Measure the UTF-8 data represented by each live row, independently of table and index bloat.
+EVENT_BYTES = "octet_length(convert_to(s::text, 'UTF8'))"
+RETENTION_BATCH = 1000
 
 # ── SYSLOG PARSING ────────────────────────────────────────────────────────────
 SEVERITY = {0:'Emergency',1:'Alert',2:'Critical',3:'Error',4:'Warning',5:'Notice',6:'Info',7:'Debug'}
@@ -147,6 +150,58 @@ def init_db(cur):
     cur.execute("CREATE INDEX IF NOT EXISTS idx_syslog_timestamp ON syslog (timestamp DESC)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_syslog_olt ON syslog (olt_hostname)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_syslog_tag ON syslog (event_tag)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_syslog_retention ON syslog (timestamp NULLS FIRST, id)")
+    init_retention(cur)
+
+
+def init_retention(cur):
+    # Serialize the one-time baseline with ingestion and other table writers.
+    cur.execute("SELECT pg_advisory_xact_lock(71460, 1)")
+    cur.execute("""CREATE TABLE IF NOT EXISTS syslog_retention_state (
+        singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+        live_bytes BIGINT NOT NULL, rotating BOOLEAN NOT NULL)""")
+    cur.execute("SELECT 1 FROM syslog_retention_state WHERE singleton")
+    if cur.fetchone():
+        return
+    cur.execute("LOCK TABLE syslog IN SHARE ROW EXCLUSIVE MODE")
+    cur.execute(f"""INSERT INTO syslog_retention_state (live_bytes, rotating)
+        SELECT total, total >= %s FROM (
+            SELECT COALESCE(SUM({EVENT_BYTES}), 0) AS total FROM syslog s
+        ) baseline""", (cfg.SYSLOG_ROTATE_AT_BYTES,))
+    cur.execute("""CREATE OR REPLACE FUNCTION update_syslog_retention_bytes() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    DECLARE
+        added_bytes BIGINT := 0;
+        removed_bytes BIGINT := 0;
+        change_bytes BIGINT;
+    BEGIN
+        IF TG_OP = 'TRUNCATE' THEN
+            UPDATE syslog_retention_state SET live_bytes=0, rotating=FALSE WHERE singleton;
+            RETURN NULL;
+        END IF;
+        IF TG_OP IN ('INSERT', 'UPDATE') THEN
+            SELECT COALESCE(SUM(octet_length(convert_to(s::text, 'UTF8'))), 0) INTO added_bytes FROM new_events s;
+        END IF;
+        IF TG_OP IN ('DELETE', 'UPDATE') THEN
+            SELECT COALESCE(SUM(octet_length(convert_to(s::text, 'UTF8'))), 0) INTO removed_bytes FROM old_events s;
+        END IF;
+        change_bytes := added_bytes - removed_bytes;
+        IF change_bytes = 0 THEN RETURN NULL; END IF;
+        UPDATE syslog_retention_state SET live_bytes=live_bytes + change_bytes,
+            rotating=rotating OR live_bytes + change_bytes >= TG_ARGV[0]::bigint
+            WHERE singleton;
+        RETURN NULL;
+    END $$""")
+    for operation, tables in (
+        ('INSERT', 'NEW TABLE AS new_events'),
+        ('UPDATE', 'OLD TABLE AS old_events NEW TABLE AS new_events'),
+        ('DELETE', 'OLD TABLE AS old_events'),
+    ):
+        cur.execute(f"""CREATE TRIGGER syslog_retention_{operation.lower()} AFTER {operation} ON syslog
+            REFERENCING {tables} FOR EACH STATEMENT EXECUTE FUNCTION update_syslog_retention_bytes(%s)""",
+            (str(cfg.SYSLOG_ROTATE_AT_BYTES),))
+    cur.execute("""CREATE TRIGGER syslog_retention_truncate AFTER TRUNCATE ON syslog
+        FOR EACH STATEMENT EXECUTE FUNCTION update_syslog_retention_bytes()""")
 
 
 # ── DB WRITER ─────────────────────────────────────────────────────────────────
@@ -166,11 +221,21 @@ def write_task(cur, task):
             ON CONFLICT (source_ip, hostname) DO UPDATE SET last_seen=NOW()""",
             (source, hostname, source, hostname, source, hostname))
     elif t == 'log':
+        from alert_engine import match_rule, process_alert
+
         p = task[1]
         cur.execute("""SELECT 1 FROM syslog_devices
             WHERE olt_hostname=%s AND source_ip=%s AND authorized=1 FOR SHARE""",
             (p['olt_hostname'], p['source_ip']))
         if cur.fetchone() is None:
+            return
+        cur.execute("""UPDATE syslog_devices SET last_seen=GREATEST(last_seen,%s), status='receiving'
+            WHERE olt_hostname=%s AND source_ip=%s""", (p['timestamp'], p['olt_hostname'], p['source_ip']))
+        cur.execute("""SELECT to_jsonb(r) FROM alert_rules r
+            WHERE enabled=1 AND COALESCE(NULLIF(source_type,''),'syslog')='syslog'""")
+        matching_rules = [rule for (rule,) in cur.fetchall()
+                          if match_rule(rule, p['olt_hostname'], p['message'], 'syslog', p['source_ip'])]
+        if not matching_rules:
             return
         sql = """INSERT INTO syslog
             (timestamp,source_ip,olt_hostname,olt_id,facility,severity,severity_num,
@@ -181,9 +246,11 @@ def write_task(cur, task):
              p['facility'], p['severity'], p['severity_num'],
              p['hostname'], p['process'], p['message'], p['event_tag'],
              p['onu_pon'], p['onu_id'], p['onu_sn'], p['raw']))
-        cur.execute("""UPDATE syslog_devices SET last_seen=GREATEST(last_seen,%s), status='receiving'
-            WHERE olt_hostname=%s AND source_ip=%s""", (p['timestamp'], p['olt_hostname'], p['source_ip']))
-        return lambda: process_alert(p['olt_hostname'], p['message'], p['timestamp'])
+        def after_insert():
+            log_matching_event(p)
+            process_alert(p['olt_hostname'], p['message'], p['timestamp'], matching_rules)
+
+        return after_insert
 
     elif t == 'offline':
         now_dt = datetime.datetime.now()
@@ -197,38 +264,123 @@ def write_task(cur, task):
         cur.execute(q2, (offline_threshold, standby_threshold))
 
 
+def log_matching_event(event):
+    hostname, sev, tag, msg, src = (event[key] for key in ('olt_hostname', 'severity', 'event_tag', 'message', 'source_ip'))
+    if tag not in OLT_EVENTS:
+        return
+    if 'UPLINK' in tag:
+        port, state = extract_uplink(msg)
+        print(f"[{hostname}] [{sev}] [{tag}] Uplink-port {port} is {state} | {src}")
+    elif 'LOGIN' in tag or 'LOGOUT' in tag:
+        lm = LOGIN_PATTERN.search(msg)
+        if lm:
+            via = lm.group(4) or 'unknown'
+            print(f"[{hostname}] [{sev}] [{tag}] User:{lm.group(1)} From:{lm.group(3)} Via:{via.upper()} | {src}")
+        else:
+            fm = FAIL_PATTERN.search(msg)
+            if fm:
+                print(f"[{hostname}] [{sev}] [{tag}] FAILED User:{fm.group(1)} From:{fm.group(2)} | {src}")
+    else:
+        print(f"[{hostname}] [{sev}] [{tag}] {src} | {msg[:60]}")
+
+
 def db_writer():
-    last_rotate_check = time.monotonic()
-    last_prune_check = last_rotate_check
+    writer.run(DB_PATH, init_db, write_task)
 
-    def maintain():
-        nonlocal last_rotate_check, last_prune_check
-        now_ts = time.monotonic()
 
-        # Size Check (every 60s)
-        if now_ts - last_rotate_check > 60:
+def retention_cutoff():
+    days = cfg.SYSLOG_RETENTION_DAYS
+    return (datetime.datetime.now() - datetime.timedelta(days=days)).isoformat() if days > 0 else None
+
+
+def prune_syslog_batch(cur, cutoff, bytes_to_remove):
+    if bytes_to_remove is None:
+        cur.execute("""DELETE FROM syslog WHERE ctid = ANY(ARRAY(
+            SELECT ctid FROM syslog WHERE timestamp < %s
+            ORDER BY timestamp NULLS FIRST, id LIMIT %s))""", (cutoff, RETENTION_BATCH))
+        return cur.rowcount
+    cur.execute(f"""WITH oldest AS MATERIALIZED (
+        SELECT s.ctid AS row_location, s.timestamp, s.id, {EVENT_BYTES} AS bytes
+        FROM syslog s ORDER BY s.timestamp NULLS FIRST, s.id LIMIT %s
+    ), batch AS (
+        SELECT row_location, SUM(bytes) OVER (ORDER BY timestamp NULLS FIRST, id) - bytes AS earlier_bytes
+        FROM oldest
+    ) DELETE FROM syslog WHERE ctid = ANY(ARRAY(SELECT row_location FROM batch WHERE earlier_bytes < %s))""",
+        (RETENTION_BATCH, bytes_to_remove))
+    return cur.rowcount
+
+
+def run_syslog_retention(conn, cutoff):
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_try_advisory_lock(71460, 2)")
+        if not cur.fetchone()[0]:
+            return
+        cur.execute("SELECT to_regclass('syslog_retention_state')")
+        if cur.fetchone()[0] is None:
+            return
+        cur.execute("SELECT live_bytes, rotating FROM syslog_retention_state WHERE singleton")
+        before, rotating = cur.fetchone()
+        conn.commit()
+
+        if rotating:
+            deleted = 0
+            current = before
+            while current > cfg.SYSLOG_KEEP_BYTES and not writer.stopping.is_set():
+                count = prune_syslog_batch(cur, None, current - cfg.SYSLOG_KEEP_BYTES)
+                cur.execute("SELECT live_bytes FROM syslog_retention_state WHERE singleton")
+                current = cur.fetchone()[0]
+                conn.commit()
+                deleted += count
+                if not count:
+                    break
+            cur.execute("""UPDATE syslog_retention_state SET rotating=FALSE
+                WHERE singleton AND live_bytes <= %s""", (cfg.SYSLOG_KEEP_BYTES,))
+            conn.commit()
+            print(f"[SYSLOG RETENTION] Size rotation: removed {deleted} events, {before:,} -> {current:,} live bytes.")
+
+        if cutoff:
+            deleted = 0
+            while not writer.stopping.is_set():
+                count = prune_syslog_batch(cur, cutoff, None)
+                conn.commit()
+                deleted += count
+                if count < RETENTION_BATCH:
+                    break
+            if deleted:
+                print(f"[SYSLOG RETENTION] Removed {deleted} expired events older than {cutoff}.")
+
+
+def retention_worker():
+    next_age_check = 0
+    while not writer.stopping.wait(5):
+        now = time.monotonic()
+        check_age = now >= next_age_check
+        conn = cfg.get_db_connection(DB_PATH)
+        if conn is not None:
             try:
-                size_rows = query_db(DB_PATH, "SELECT pg_total_relation_size('syslog') AS size_bytes")
-                if size_rows and size_rows[0].get('size_bytes') is not None:
-                    size_mb = size_rows[0]['size_bytes'] / (1024 * 1024)
-                    if size_mb >= 150:
-                        print(f"Syslog table size is {size_mb:.1f}MB. Check the configured retention period.")
-            except Exception as e:
-                print(f"Postgres size check error: {e}")
-            last_rotate_check = now_ts
+                run_syslog_retention(conn, retention_cutoff() if check_age else None)
+                if check_age and execute_db(DB_PATH, "DELETE FROM syslog_pending_senders WHERE last_seen < NOW() - INTERVAL '7 days'"):
+                    next_age_check = now + 3600
+            except Exception as exc:
+                print(f"[SYSLOG RETENTION] Cleanup error: {exc}")
+            finally:
+                conn.close()
 
-        # PostgreSQL Pruning (every 1 hour)
-        if now_ts - last_prune_check > 3600:
-            retention_days = getattr(cfg, "SYSLOG_RETENTION_DAYS", 7)
-            if retention_days > 0:
-                cutoff = (datetime.datetime.now() - datetime.timedelta(days=retention_days)).isoformat()
-                if execute_db(DB_PATH, """DELETE FROM syslog WHERE id IN (
-                    SELECT id FROM syslog WHERE timestamp < ? ORDER BY timestamp LIMIT 10000)""", (cutoff,)):
-                    print(f"Pruned syslogs older than {cutoff}")
-            execute_db(DB_PATH, "DELETE FROM syslog_pending_senders WHERE last_seen < NOW() - INTERVAL '7 days'")
-            last_prune_check = now_ts
 
-    writer.run(DB_PATH, init_db, write_task, maintain)
+def preview_retention():
+    rows = query_db(DB_PATH, f"""WITH measured AS (
+        SELECT s.timestamp, s.id, {EVENT_BYTES} AS bytes FROM syslog s
+    ), totals AS (
+        SELECT timestamp, bytes, SUM(bytes) OVER () AS total,
+            SUM(bytes) OVER (ORDER BY timestamp NULLS FIRST, id) - bytes AS older_bytes
+        FROM measured
+    ) SELECT COUNT(*) AS events, COALESCE(MAX(total), 0) AS live_bytes,
+        COUNT(*) FILTER (WHERE (total >= %s AND older_bytes < total - %s) OR timestamp < %s) AS events_to_remove,
+        pg_total_relation_size('syslog') AS allocated_bytes FROM totals""",
+        (cfg.SYSLOG_ROTATE_AT_BYTES, cfg.SYSLOG_KEEP_BYTES, retention_cutoff()), raise_on_error=True)
+    print("Syslog retention preview (read-only):")
+    for key, value in rows[0].items():
+        print(f"  {key}: {value:,}")
 
 
 def offline_checker():
@@ -248,6 +400,7 @@ def heartbeat_worker(service_name):
 
 def start():
     threading.Thread(target=db_writer,       daemon=True).start()
+    threading.Thread(target=retention_worker, daemon=True).start()
     threading.Thread(target=offline_checker,  daemon=True).start()
     threading.Thread(target=heartbeat_worker, args=("Syslog Server",), daemon=True).start()
 
@@ -291,27 +444,6 @@ def start():
             parsed['onu_id']       = onu_id
             parsed['onu_sn']       = onu_sn
 
-            tag = parsed['event_tag']
-            sev = parsed['severity']
-            msg = parsed['message']
-
-            # Console output — only show OLT-level events
-            if tag in OLT_EVENTS:
-                if 'UPLINK' in tag:
-                    port, state = extract_uplink(msg)
-                    print(f"[{hostname}] [{sev}] [{tag}] Uplink-port {port} is {state} | {src}")
-                elif 'LOGIN' in tag or 'LOGOUT' in tag:
-                    lm = LOGIN_PATTERN.search(msg)
-                    if lm:
-                        via = lm.group(4) or 'unknown'
-                        print(f"[{hostname}] [{sev}] [{tag}] User:{lm.group(1)} From:{lm.group(3)} Via:{via.upper()} | {src}")
-                    else:
-                        fm = FAIL_PATTERN.search(msg)
-                        if fm:
-                            print(f"[{hostname}] [{sev}] [{tag}] FAILED User:{fm.group(1)} From:{fm.group(2)} | {src}")
-                else:
-                    print(f"[{hostname}] [{sev}] [{tag}] {src} | {msg[:60]}")
-
             # Recheck approval in the writer before storing or evaluating alerts.
             writer.enqueue(('log',    parsed))
         except KeyboardInterrupt:
@@ -321,4 +453,7 @@ def start():
             print(f"Syslog error: {e}")
 
 if __name__ == '__main__':
-    start()
+    if sys.argv[1:] == ['--retention-preview']:
+        preview_retention()
+    else:
+        start()
