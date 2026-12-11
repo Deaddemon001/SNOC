@@ -95,10 +95,10 @@ The application follows a decoupled daemon architecture where all components com
 
 | Component / File | Process Type | Primary Responsibilities | Key Upstream & Downstream Dependencies |
 | :--- | :--- | :--- | :--- |
-| [`noc_config.py`](file:///h:/Github/SNOC/noc_config.py) | **Configuration** | Central configuration, port mappings, retention parameters, PostgreSQL connection helpers, and bounded, reconnecting writers for Syslog and SNMP. | Imported by **all** Python modules (`api.py`, `alert_engine.py`, `trap_receiver.py`, `syslog_server.py`, `tftp_server.py`, `olt_connector.py`, `launcher.pyw`). |
-| [`launcher.pyw`](file:///h:/Github/SNOC/launcher.pyw) | **Supervisor GUI** | Process orchestrator, Tkinter tray/window controller, API liveness monitor, and independent PostgreSQL readiness check. The watchdog restarts an unresponsive API when PostgreSQL is ready. | Spawns `api.py`, `trap_receiver.py`, `syslog_server.py`, and `tftp_server.py`. Uses loopback HTTP for API liveness and a direct SQL probe for PostgreSQL readiness. |
-| [`api.py`](file:///h:/Github/SNOC/api.py) | **Web Server & Core API** | Flask application (HTTP 5000 / HTTPS 5443), PBKDF2 authentication, RBAC session handling, REST API endpoints, background Ping Worker, Retention Cleaner, Diagnostic Health Engine, OLT Polling Scheduler (`olt_job_scheduler`), and Power Lifecycle handlers (`/api/system/restart`, `/api/system/shutdown`). | Reads/writes PostgreSQL via `noc_config.py`; serves React 19 SPA (`frontend/dist/`); executes `alert_engine.py` for ping triggers; calls `olt_connector.py` for live scans and background scheduled polls. |
-| [`frontend/`](file:///h:/Github/SNOC/frontend/) | **React 19 + TypeScript SPA** | Modern Single Page Application built with React 19, TypeScript, Tailwind CSS 3.4, Lucide icons, and Watermelon UI design system ([ui.watermelon.sh](https://ui.watermelon.sh)). Provides 11 operational modules, polling hooks, Chart.js 4 telemetry graphs, and studio modal controls. | Served directly by `api.py` from `frontend/dist/` at `/` and `/login`. |
+| [`noc_config.py`](file:///h:/Github/SNOC/noc_config.py) | **Configuration** | Central configuration, port mappings, retention parameters, PostgreSQL connection helpers, 50 MB per-file log cap (`trim_log_file_if_needed`, `pipe_process_output_to_log`), and bounded, reconnecting writers for Syslog and SNMP. | Imported by **all** Python modules (`api.py`, `alert_engine.py`, `trap_receiver.py`, `syslog_server.py`, `tftp_server.py`, `olt_connector.py`, `launcher.pyw`). |
+| [`launcher.pyw`](file:///h:/Github/SNOC/launcher.pyw) | **Supervisor GUI** | Process orchestrator, Tkinter tray/window controller, piped 50 MB-capped daemon log streaming, API liveness monitor, and independent PostgreSQL readiness check. The watchdog restarts an unresponsive API when PostgreSQL is ready. | Spawns `api.py`, `trap_receiver.py`, `syslog_server.py`, and `tftp_server.py`. Uses loopback HTTP for API liveness and a direct SQL probe for PostgreSQL readiness. |
+| [`api.py`](file:///h:/Github/SNOC/api.py) | **Web Server & Core API** | Flask application (HTTP 5000 / HTTPS 5443), PBKDF2 authentication, `/api/auth/verify_password`, RBAC session handling, `/api/notifications`, REST API endpoints, background Ping Worker (`ping_targets` + `ping_status` sync on restore), Retention Cleaner, Diagnostic Health Engine, OLT Polling Scheduler (`olt_job_scheduler`), and Power Lifecycle handlers (`/api/system/restart`, `/api/system/shutdown`). | Reads/writes PostgreSQL via `noc_config.py`; serves React 19 SPA (`frontend/dist/`); executes `alert_engine.py` for ping triggers; calls `olt_connector.py` for live scans and background scheduled polls. |
+| [`frontend/`](file:///h:/Github/SNOC/frontend/) | **React 19 + TypeScript SPA** | Modern Single Page Application built with React 19, TypeScript, Tailwind CSS 3.4, Lucide icons, and Watermelon UI design system ([ui.watermelon.sh](https://ui.watermelon.sh)). Provides 11 operational modules, app-wide trigger validation, unread notification badge, sortable/filterable ONU inspector, polling hooks, Chart.js 4 telemetry graphs, and studio modal controls. | Served directly by `api.py` from `frontend/dist/` at `/` and `/login`. |
 | [`alert_engine.py`](file:///h:/Github/SNOC/alert_engine.py) | **Alerting Service** | Direct multi-channel rule matching engine for Syslog events and Ping state changes; builds color-coded notifications (🔴 Red for DOWN, 🟢 Green for UP, 🟡 Yellow for Warning) and dispatches directly via Discord Embeds, Telegram Bot API, and SMTP HTML emails. | Invoked by `syslog_server.py`, `trap_receiver.py`, and `api.py` (Ping Worker); writes alert logs to PostgreSQL table `alert_log`. |
 | [`syslog_server.py`](file:///h:/Github/SNOC/syslog_server.py) | **UDP Ingestion Daemon** | Listens on UDP port 5141, parses RFC 3164/5424 syslog streams, enforces Device Security Registration (Allow/Deny/Delete), persists to `syslog` table, and triggers rule checks in `alert_engine.py`. | Uses `noc_config.py` for DB connection and settings; calls `alert_engine.process_alert()`. |
 | [`trap_receiver.py`](file:///h:/Github/SNOC/trap_receiver.py) | **UDP Ingestion Daemon** | Listens on UDP port 162, decodes SNMP v1/v2c trap payloads via PySNMP, translates enterprise OIDs via `vsol_mib.py`, persists records in `traps` table, and flags event alerts. | Uses `vsol_mib.py` for OID translation; uses `noc_config.py` for database persistence. |
@@ -123,27 +123,28 @@ frontend/src/
 │   └── usePolling.ts          # Resilient interval polling with automatic cleanup
 ├── components/
 │   ├── layout/
-│   │   ├── AppLayout.tsx      # Collapsible Watermelon UI studio sidebar & header
-│   │   ├── SettingsModal.tsx  # Retention, ports, tab visibility, session timeout
+│   │   ├── AppLayout.tsx      # Collapsible Watermelon UI studio sidebar, header & unread notification badge
+│   │   ├── NotificationsModal.tsx # Recent alerts & account activity feed with unread highlighting
+│   │   ├── SettingsModal.tsx  # Retention, ports, tab visibility, session timeout & password validation
 │   │   ├── RestartModal.tsx   # Targeted / All-service graceful restart modal
 │   │   └── ShutdownModal.tsx  # Controlled headless stop modal
 │   ├── shared/
 │   │   └── StatusMessage.tsx  # Reusable alert and status feedback pill
 │   └── olt/
-│       └── OnuModal.tsx       # ONU snapshot summary stats, PON port selector, state filter & CSV export
+│       └── OnuModal.tsx       # ONU snapshot summary stats, sortable/filterable columns, PON selector & CSV export
 └── views/
     ├── LoginView.tsx          # Studio dark login card with cyber grid glow
-    ├── HealthDashboardView.tsx# 5 KPI cards, 3-way memory, 5-way MB storage, Kbps net rate
+    ├── HealthDashboardView.tsx# Theme-aware hero banner, 5 KPI cards, 3-way memory, 5-way MB storage, Kbps net rate
     ├── SyslogView.tsx         # Backend-authoritative receiving status, auth controls, event charts, stream table
     ├── OntLookupView.tsx      # Optical Rx power curve, distance in m/km, history
-    ├── OltConnectView.tsx     # OLT profiles, ONU poll progress, automated scheduler
+    ├── OltConnectView.tsx     # OLT profiles, 2x2 action grid, Poll Sessions error history, automated scheduler
     ├── SnmpTrapsView.tsx      # Traps per OLT bar chart, trap volume, device cards
-    ├── TftpBackupsView.tsx    # Backup files table, download/delete, MAC mappings
+    ├── TftpBackupsView.tsx    # Compact File/Archive column, sticky Actions, in-app download & MAC mappings
     ├── PingMonitorView.tsx    # ICMP latency bars, loss %, website launcher, history chart
     ├── UplinkTrafficView.tsx  # Multi-interface throughput curves (Mbps), Peak/Low metrics, port status cards
     ├── AlertsView.tsx         # SMTP, Telegram, Discord, rules engine & template editor
-    ├── UsersView.tsx          # User management, RBAC tab scoping, AES-256 backup/restore
-    └── LogsView.tsx           # Tail line selector, search filter, terminal color output
+    ├── UsersView.tsx          # User management, RBAC tab scoping, AES-256 backup/restore & live password validation
+    └── LogsView.tsx           # Tail line selector, search filter, 50 MB cap badge & terminal color output
 ```
 
 ---
@@ -163,7 +164,7 @@ frontend/src/
    - Automatic TLS/SSL certificate resolver supporting HTTPS on configurable ports (default `5443`). Self-healing certificate regeneration via `gen_cert.py` if corruption or mismatch is detected.
    - Optional proxy mode serves the Flask application over a loopback Waitress listener, with TLS terminated by a same-host reverse proxy.
 5. **Disaster Recovery & Encrypted Backups**:
-   - Configuration export and restore require an administrator to re-enter their password. New exports encrypt the entire archive with AES-256-GCM and a separate passphrase. The restore accepts legacy archives and preserves tables absent from the archive.
+   - Configuration export and restore require an administrator to re-enter their password (with live `/api/auth/verify_password` feedback) and a separate 12+ character passphrase. New exports encrypt the entire archive with AES-256-GCM. On restore, `ping_status` is synchronized with restored `ping_targets` and `resume_ping_targets()` restarts monitoring immediately; legacy archives remain accepted and tables absent from the archive are preserved.
 
 ---
 
@@ -193,7 +194,7 @@ SNOC/
 │   └── vite.config.js        # Vite Build & Proxy Configuration
 ├── backups/                  # TFTP Uploads & Configuration Backups
 ├── data/                     # Local Application Cache & SSL Certs
-└── logs/                     # Daemon Heartbeats & Runtime Logs
+└── logs/                     # Daemon Heartbeats & Runtime Logs (50 MB cap / 25 MB tail retained)
     ├── API_and_Dashboard.log
     ├── SNMP_Trap_Receiver.log
     ├── Syslog_Server.log

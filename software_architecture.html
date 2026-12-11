@@ -269,25 +269,25 @@
       <!-- Ingestion Daemons -->
       <rect x="175" y="45" width="130" height="42" rx="4" fill="#0284c7" stroke="#0369a1"/>
       <text x="240" y="62" font-family="sans-serif" font-size="8.5" font-weight="700" fill="#ffffff" text-anchor="middle">trap_receiver.py</text>
-      <text x="240" y="76" font-family="sans-serif" font-size="7.5" fill="#e0f2fe" text-anchor="middle">SNMP Trap â€¢ UDP 162</text>
+      <text x="240" y="76" font-family="sans-serif" font-size="7.5" fill="#e0f2fe" text-anchor="middle">SNMP Trap &bull; UDP 162</text>
 
       <rect x="175" y="105" width="130" height="42" rx="4" fill="#0284c7" stroke="#0369a1"/>
       <text x="240" y="122" font-family="sans-serif" font-size="8.5" font-weight="700" fill="#ffffff" text-anchor="middle">syslog_server.py</text>
-      <text x="240" y="136" font-family="sans-serif" font-size="7.5" fill="#e0f2fe" text-anchor="middle">Syslog Ingest â€¢ UDP 5141</text>
+      <text x="240" y="136" font-family="sans-serif" font-size="7.5" fill="#e0f2fe" text-anchor="middle">Syslog Ingest &bull; UDP 5141</text>
 
       <rect x="175" y="165" width="130" height="42" rx="4" fill="#0284c7" stroke="#0369a1"/>
       <text x="240" y="182" font-family="sans-serif" font-size="8.5" font-weight="700" fill="#ffffff" text-anchor="middle">tftp_server.py</text>
-      <text x="240" y="196" font-family="sans-serif" font-size="7.5" fill="#e0f2fe" text-anchor="middle">Config Ingest â€¢ UDP 69</text>
+      <text x="240" y="196" font-family="sans-serif" font-size="7.5" fill="#e0f2fe" text-anchor="middle">Config Ingest &bull; UDP 69</text>
 
       <rect x="175" y="225" width="130" height="42" rx="4" fill="#0284c7" stroke="#0369a1"/>
       <text x="240" y="242" font-family="sans-serif" font-size="8.5" font-weight="700" fill="#ffffff" text-anchor="middle">olt_connector.py</text>
-      <text x="240" y="256" font-family="sans-serif" font-size="7.5" fill="#e0f2fe" text-anchor="middle">CLI Polling â€¢ SSH/Telnet</text>
+      <text x="240" y="256" font-family="sans-serif" font-size="7.5" fill="#e0f2fe" text-anchor="middle">CLI Polling &bull; SSH/Telnet</text>
 
       <!-- Core / Storage -->
       <rect x="355" y="45" width="140" height="65" rx="4" fill="#0f172a" stroke="#334155"/>
       <text x="425" y="65" font-family="sans-serif" font-size="9" font-weight="700" fill="#38bdf8" text-anchor="middle">api.py (Web &amp; API)</text>
-      <text x="425" y="78" font-family="sans-serif" font-size="7.5" fill="#94a3b8" text-anchor="middle">Ping Engine â€¢ Retention</text>
-      <text x="425" y="90" font-family="sans-serif" font-size="7.5" fill="#94a3b8" text-anchor="middle">Health Diagnostic â€¢ Power</text>
+      <text x="425" y="78" font-family="sans-serif" font-size="7.5" fill="#94a3b8" text-anchor="middle">Ping Engine &bull; Retention</text>
+      <text x="425" y="90" font-family="sans-serif" font-size="7.5" fill="#94a3b8" text-anchor="middle">Health Diagnostic &bull; Power</text>
       <text x="425" y="102" font-family="sans-serif" font-size="7.5" fill="#38bdf8" text-anchor="middle">HTTP 5000 / HTTPS 5443</text>
 
       <rect x="355" y="125" width="140" height="42" rx="4" fill="#a21caf" stroke="#86198f"/>
@@ -296,11 +296,13 @@
 
       <rect x="355" y="185" width="140" height="50" rx="4" fill="#334155" stroke="#1e293b"/>
       <text x="425" y="205" font-family="sans-serif" font-size="8.5" font-weight="700" fill="#f1f5f9" text-anchor="middle">PostgreSQL Database</text>
-      <text x="425" y="219" font-family="sans-serif" font-size="7.5" fill="#94a3b8" text-anchor="middle">Indexed Event Logs â€¢ Users</text>
+      <text x="425" y="219" font-family="sans-serif" font-size="7.5" fill="#94a3b8" text-anchor="middle">Indexed Event Logs &bull; Users</text>
 
       <rect x="355" y="250" width="140" height="35" rx="4" fill="#e2e8f0" stroke="#cbd5e1"/>
       <text x="425" y="267" font-family="sans-serif" font-size="8" font-weight="700" fill="#334155" text-anchor="middle">launcher.pyw</text>
-      <text x="425" y="278" font-family="sans-serif" font-size="7" fill="#64748b" text-anchor="middle">Process Wa      <!-- Client & Notifications -->
+      <text x="425" y="278" font-family="sans-serif" font-size="7" fill="#64748b" text-anchor="middle">Process Watchdog &bull; 50MB Logs</text>
+
+      <!-- Client & Notifications -->
       <rect x="545" y="45" width="110" height="55" rx="4" fill="#16a34a" stroke="#15803d"/>
       <text x="600" y="65" font-family="sans-serif" font-size="8.5" font-weight="700" fill="#ffffff" text-anchor="middle">React 19 SPA</text>
       <text x="600" y="78" font-family="sans-serif" font-size="7.5" fill="#dcfce7" text-anchor="middle">Watermelon UI / TS</text>
@@ -358,25 +360,25 @@
       <tr>
         <td><strong>noc_config.py</strong></td>
         <td><span class="badge-proto">Internal</span></td>
-        <td>Central configuration repository; DB connection pooling (<code>query_db</code>, <code>execute_db</code>); encryption keys; default ports &amp; retention parameters.</td>
+        <td>Central configuration repository; DB connection pooling (<code>query_db</code>, <code>execute_db</code>); 50 MB per-file log cap (<code>trim_log_file_if_needed</code>, <code>pipe_process_output_to_log</code>); bounded <code>CollectorWriter</code>; default ports &amp; retention parameters.</td>
         <td>Imported by <strong>all</strong> modules (<code>api.py</code>, <code>alert_engine.py</code>, <code>trap_receiver.py</code>, <code>syslog_server.py</code>, <code>tftp_server.py</code>, <code>launcher.pyw</code>).</td>
       </tr>
       <tr>
         <td><strong>launcher.pyw</strong></td>
         <td><span class="badge-proto">Desktop GUI</span></td>
-        <td>Desktop process supervisor; tray controller; service heartbeat monitor; watchdog auto-restart for hanging processes.</td>
+        <td>Desktop process supervisor; tray controller; piped 50 MB-capped daemon log streaming; service heartbeat monitor; independent PostgreSQL readiness probe; watchdog auto-restart for hanging API processes.</td>
         <td>Spawns &amp; monitors <code>api.py</code>, <code>trap_receiver.py</code>, <code>syslog_server.py</code>, <code>tftp_server.py</code>; polls HTTP <code>/api/health</code>.</td>
       </tr>
       <tr>
         <td><strong>api.py</strong></td>
         <td><span class="badge-proto">HTTP 5000</span> <span class="badge-proto">HTTPS 5443</span></td>
-        <td>Flask REST API core; session auth; Ping Engine (ICMP + TCP fallback reachability); Retention Cleaner; OLT Polling Scheduler (<code>olt_job_scheduler</code>); Targeted Live ONT Status (<code>/api/onu/live_status</code>); Health Diagnostics; Power Management (Restart/Shutdown).</td>
-        <td>Serves React 19 SPA and legacy UI; triggers <code>alert_engine.py</code> on ping changes with formatted labels; calls <code>olt_connector.py</code> for targeted live scans, manual polls, and background scheduled jobs.</td>
+        <td>Flask REST API core; PBKDF2 auth &amp; <code>/api/auth/verify_password</code>; <code>/api/notifications</code>; AES-256-GCM backup/restore with <code>ping_status</code> sync &amp; <code>resume_ping_targets()</code>; <code>tftp_download()</code> path fallback; Ping Engine; OLT Polling Scheduler; Targeted Live ONT Status; Health Diagnostics; Power Management.</td>
+        <td>Serves React 19 SPA from <code>frontend/dist/</code>; triggers <code>alert_engine.py</code> on ping changes; calls <code>olt_connector.py</code> for live scans and scheduled jobs.</td>
       </tr>
       <tr>
         <td><strong>frontend/</strong></td>
         <td><span class="badge-proto">React 19 SPA</span></td>
-        <td>Modern Single Page Application built with React 19, TypeScript, Tailwind CSS 3.4, Lucide icons, and Watermelon UI design system; 11 operational modules; Targeted Real-Time ONT Live Status Inspector; 180s polling timeout manager; Chart.js 4 telemetry graphs.</td>
+        <td>Modern Single Page Application built with React 19, TypeScript, Tailwind CSS 3.4, Lucide icons, and Watermelon UI design system; 11 operational modules; app-wide trigger validation; unread notification badge; sortable/filterable ONU inspector; OLT Poll Sessions error view; sticky TFTP download/delete actions; theme-aware light/dark hero contrast; Chart.js 4 telemetry graphs.</td>
         <td>Served directly by <code>api.py</code> from <code>frontend/dist/</code> at <code>/</code> and <code>/login</code>; communicates via JSON REST calls with <code>api.py</code>.</td>
       </tr>
       <tr>
@@ -448,13 +450,13 @@
       <!-- Step 4 -->
       <rect x="425" y="20" width="115" height="60" rx="4" fill="#a21caf" stroke="#86198f"/>
       <text x="482" y="42" font-family="sans-serif" font-size="8" font-weight="700" fill="#ffffff" text-anchor="middle">4. Alert Rule Match</text>
-      <text x="482" y="55" font-family="sans-serif" font-size="7" fill="#fdf4ff" text-anchor="middle">Host Filter • Keyword</text>
+      <text x="482" y="55" font-family="sans-serif" font-size="7" fill="#fdf4ff" text-anchor="middle">Host Filter &bull; Keyword</text>
       <text x="482" y="67" font-family="sans-serif" font-size="7" fill="#fdf4ff" text-anchor="middle">Cooldown Validation</text>
 
       <!-- Step 5 -->
       <rect x="565" y="20" width="105" height="60" rx="4" fill="#16a34a" stroke="#15803d"/>
       <text x="617" y="42" font-family="sans-serif" font-size="8" font-weight="700" fill="#ffffff" text-anchor="middle">5. Multi-Channel</text>
-      <text x="617" y="55" font-family="sans-serif" font-size="7" fill="#dcfce7" text-anchor="middle">Discord • Telegram •</text>
+      <text x="617" y="55" font-family="sans-serif" font-size="7" fill="#dcfce7" text-anchor="middle">Discord &bull; Telegram &bull;</text>
       <text x="617" y="67" font-family="sans-serif" font-size="7" fill="#dcfce7" text-anchor="middle">HTML Multipart Email</text>
 
       <!-- Arrows -->
@@ -603,7 +605,7 @@
       <tr>
         <td><strong>syslog</strong></td>
         <td><code>id</code>, <code>timestamp</code>, <code>host</code>, <code>facility</code>, <code>severity</code>, <code>tag</code>, <code>message</code></td>
-        <td>High-throughput incoming syslog event store. Indexed on <code>timestamp</code> and <code>host</code> for real-time dashboard searches. Automatic truncation at 150 MB.</td>
+        <td>High-throughput incoming syslog event store (stores rule-matched events). Indexed on <code>timestamp</code> and <code>host</code>. Batch size rotation trims from 200 MB down to 100 MB.</td>
       </tr>
       <tr>
         <td><strong>syslog_devices</strong></td>
@@ -626,19 +628,19 @@
         <td>Historical audit log of all dispatched alerts across Discord, Telegram, and Email channels.</td>
       </tr>
       <tr>
-        <td><strong>ping_targets</strong></td>
-        <td><code>id</code>, <code>name</code>, <code>ip</code>, <code>group_name</code>, <code>interval_sec</code>, <code>status</code>, <code>last_rtt</code></td>
-        <td>Ping monitor inventory tracking host IP, reachability state (<code>ONLINE</code> / <code>OFFLINE</code>), and round-trip latency (ms).</td>
+        <td><strong>ping_targets &amp; ping_status</strong></td>
+        <td><code>ip</code>, <code>name</code>, <code>website</code>, <code>enabled</code>, <code>status</code>, <code>latency_ms</code>, <code>loss_pct</code></td>
+        <td>Ping monitor configuration (<code>ping_targets</code>, included in encrypted backups) and live reachability/latency state (<code>ping_status</code>, synchronized on restore and startup).</td>
       </tr>
       <tr>
-        <td><strong>olt_profiles</strong></td>
-        <td><code>id</code>, <code>name</code>, <code>ip</code>, <code>vendor</code>, <code>protocol</code>, <code>username</code>, <code>password</code>, <code>snmp_community</code></td>
-        <td>Credentials and connection parameters for automated OLT SSH/Telnet polling.</td>
+        <td><strong>olt_profiles &amp; olt_poll_sessions</strong></td>
+        <td><code>id</code>, <code>name</code>, <code>ip</code>, <code>ssh_port</code>, <code>telnet_port</code>, <code>status</code>, <code>error</code></td>
+        <td>OLT SSH/Telnet credentials and historical poll session logs (recording <code>duration_s</code>, ONU counts, and failure <code>error</code> details).</td>
       </tr>
       <tr>
-        <td><strong>onu_data</strong></td>
-        <td><code>id</code>, <code>olt_ip</code>, <code>slot_port</code>, <code>onu_id</code>, <code>mac</code>, <code>online</code>, <code>rx_power</code>, <code>tx_power</code>, <code>last_seen</code></td>
-        <td>Live and historical inventory of discovered customer ONUs, optical attenuation levels, and authorization states.</td>
+        <td><strong>onu_data &amp; onu_configs</strong></td>
+        <td><code>olt_ip</code>, <code>pon_port</code>, <code>onu_id</code>, <code>serial_no</code>, <code>rx_power</code>, <code>distance_m</code>, <code>pppoe_id</code></td>
+        <td>Live/historical ONU optical telemetry (<code>onu_data</code>) and extracted running-config subscriber bindings (<code>onu_configs</code>) for PPPoE/VLAN lookups.</td>
       </tr>
       <tr>
         <td><strong>tftp_files</strong></td>
@@ -673,7 +675,7 @@
 │   └── vite.config.js        # Vite Build & Proxy Configuration
 ├── backups/                  # TFTP Uploads & Switch Configuration Snapshots
 ├── data/                     # Local Application Cache & SSL Certs
-└── logs/                     # Daemon Heartbeats & Runtime Logs (API, SNMP, Syslog, TFTP)</div>
+└── logs/                     # Daemon Heartbeats & Runtime Logs (50 MB cap / 25 MB tail retained)</div>
 
 </body>
 </html>

@@ -11,6 +11,7 @@
 - **50 MB System Log Size Cap**: Added `trim_log_file_if_needed()`, `trim_all_logs_in_dir()`, and `pipe_process_output_to_log()` in `noc_config.py` and wired them into `launcher.pyw` and `api.py` so `API_and_Dashboard.log` and other runtime `.log` files never exceed 50 MB (retaining the newest 25 MB on a clean line boundary).
 
 ### Changed
+- **Software Architecture Documentation & PDF**: Updated `software_architecture.md`, `software_architecture.html`, and generated `SmartNOC_Software_Architecture_v0.6.2.pdf` to reflect the 50 MB log cap, `/api/auth/verify_password`, `ping_status` restore sync, unread notification badge, sortable/filterable ONU modal, Poll Sessions error reporting, TFTP sticky actions, and app-wide trigger validation.
 - **OLT Connect Actions Layout**: Organized `Get ONU Info`, `View ONUs`, `Poll Config`, and `Uplink` into an aligned 2x2 action grid with matching icons and separated admin Edit/Delete buttons in `OltConnectView.tsx`.
 
 ### Fixed
