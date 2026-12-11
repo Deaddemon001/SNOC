@@ -128,7 +128,13 @@ export const UplinkTrafficView: React.FC = () => {
 
   // Poll uplink live on-demand
   const handlePollUplinkNow = async () => {
-    if (!currentProfile) return
+    if (!currentProfile) {
+      setActionMsg({
+        text: 'Select an OLT profile first (or add one in OLT Connect) before polling uplink traffic.',
+        ok: false
+      })
+      return
+    }
     setPollingLive(true)
     setActionMsg({ text: `Polling uplink interfaces from ${currentProfile.name || currentProfile.ip}...`, ok: true })
     try {
@@ -391,8 +397,9 @@ export const UplinkTrafficView: React.FC = () => {
           </div>
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={handlePollUplinkNow}
-              disabled={pollingLive || !currentProfile}
+              disabled={pollingLive}
               className="px-3 py-1.5 rounded-lg text-xs font-mono font-bold bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-40 transition-all flex items-center gap-1.5"
               title="Execute live uplink poll on target OLT"
             >

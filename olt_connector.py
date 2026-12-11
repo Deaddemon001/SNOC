@@ -1004,6 +1004,40 @@ def connect_and_run(profile, commands):
         out, err = _try_telnet(ip, telnet_port, username, password, enable_pass, commands)
         return out, 'Telnet', err
 
+def _mark_olt_profile_status(profile, poll_time, status):
+    pid = (profile or {}).get('id')
+    ip = (profile or {}).get('ip', '')
+    if pid is not None:
+        execute_db(OLT_DB, "UPDATE olt_profiles SET last_poll=?, last_status=? WHERE id=?", (poll_time, status, pid))
+    elif ip:
+        execute_db(OLT_DB, "UPDATE olt_profiles SET last_poll=?, last_status=? WHERE ip=?", (poll_time, status, ip))
+
+
+def _detect_empty_onu_failure(outputs, onus):
+    """Return an error reason when CLI outputs yielded zero ONUs due to empty/error responses."""
+    if onus:
+        return None
+    raw_info = clean_output((outputs or {}).get('show onu info', '')).strip()
+    raw_state = clean_output((outputs or {}).get('show onu state', '')).strip()
+    combined = f"{raw_info}\n{raw_state}".strip()
+    if not combined:
+        return 'No ONU data returned from OLT'
+    lower = combined.lower()
+    cli_err_markers = (
+        'invalid input', 'unknown command', 'unrecognized command',
+        'authentication failed', 'authorization failed', 'login incorrect',
+        'permission denied', 'access denied', '% error', 'command incomplete',
+        'bad password', 'connection closed', 'timed out'
+    )
+    for marker in cli_err_markers:
+        if marker in lower:
+            first_line = next((ln.strip() for ln in combined.splitlines() if marker in ln.lower()), combined.splitlines()[0].strip())
+            return f"OLT CLI error: {first_line[:180]}"
+    if 'onuindex' not in lower and 'gpon' not in lower:
+        return 'No ONU table returned by OLT (check privilege/enable mode or OLT model)'
+    return None
+
+
 # ── MAIN POLL ─────────────────────────────────────────────────────────────────
 def poll_olt(profile, progress_callback=None):
     ip      = profile['ip']
@@ -1017,14 +1051,22 @@ def poll_olt(profile, progress_callback=None):
     duration = round(time.time() - start, 1)
 
     if error or not outputs:
-        _save_session(ip, name, duration, 0, 0, method, 'failed', error or 'No output')
-        return {'success': False, 'error': error or 'No output', 'method': method}
+        err_msg = error or 'No output received from OLT'
+        _mark_olt_profile_status(profile, time.strftime('%Y-%m-%dT%H:%M:%S'), 'failed')
+        _save_session(ip, name, duration, 0, 0, method, 'failed', err_msg)
+        return {'success': False, 'error': err_msg, 'method': method}
     name = extract_hostname('\n'.join(outputs.values()), name) or name
 
     _progress(progress_callback, 'Getting ONU info', f'Connected via {method}')
     onus = parse_onu_info(outputs.get('show onu info', ''))
     _progress(progress_callback, 'Getting ONU state', f'Found {len(onus)} ONUs')
     onus = parse_onu_state(outputs.get('show onu state', ''), onus)
+
+    empty_err = _detect_empty_onu_failure(outputs, onus)
+    if empty_err:
+        _mark_olt_profile_status(profile, time.strftime('%Y-%m-%dT%H:%M:%S'), 'failed')
+        _save_session(ip, name, duration, 0, 0, method, 'failed', empty_err)
+        return {'success': False, 'error': empty_err, 'method': method}
 
     # ── PON ONU METRICS (rx-power and distance per port) ──
     ports = sorted(list(set(o['pon_port'] for o in onus.values() if o.get('pon_port'))))
@@ -1064,7 +1106,7 @@ def poll_olt(profile, progress_callback=None):
             (poll_time, ip, name, s['interface'], s['in_bps'], s['out_bps'],
              s['in_mbps'], s['out_mbps'], s['in_errors'], s['out_errors'],
              s['in_pkts'], s['out_pkts'], s['link_status'], s.get('description', '')))
-    execute_db(OLT_DB, "UPDATE olt_profiles SET last_poll=?, last_status='ok' WHERE ip=?", (poll_time, ip))
+    _mark_olt_profile_status(profile, poll_time, 'ok')
 
     _save_session(ip, name, duration, len(onus), online_count, method, 'ok', '')
     _progress(progress_callback, 'Poll complete', f'{len(onus)} ONUs, {online_count} online in {duration}s')
@@ -1087,14 +1129,22 @@ def poll_onu_only(profile, progress_callback=None):
     duration = round(time.time() - start, 1)
 
     if error or not outputs:
-        _save_session(ip, name, duration, 0, 0, method, 'failed', error or 'No output')
-        return {'success': False, 'error': error or 'No output', 'method': method}
+        err_msg = error or 'No output received from OLT'
+        _mark_olt_profile_status(profile, time.strftime('%Y-%m-%dT%H:%M:%S'), 'failed')
+        _save_session(ip, name, duration, 0, 0, method, 'failed', err_msg)
+        return {'success': False, 'error': err_msg, 'method': method}
     name = extract_hostname('\n'.join(outputs.values()), name) or name
 
     _progress(progress_callback, 'Getting ONU info', f'Connected via {method}')
     onus = parse_onu_info(outputs.get('show onu info', ''))
     _progress(progress_callback, 'Getting ONU state', f'Found {len(onus)} ONUs')
     onus = parse_onu_state(outputs.get('show onu state', ''), onus)
+
+    empty_err = _detect_empty_onu_failure(outputs, onus)
+    if empty_err:
+        _mark_olt_profile_status(profile, time.strftime('%Y-%m-%dT%H:%M:%S'), 'failed')
+        _save_session(ip, name, duration, 0, 0, method, 'failed', empty_err)
+        return {'success': False, 'error': empty_err, 'method': method}
 
     # ── PON ONU METRICS (rx-power and distance per port) ──
     ports = sorted(list(set(o['pon_port'] for o in onus.values() if o.get('pon_port'))))
@@ -1121,7 +1171,7 @@ def poll_onu_only(profile, progress_callback=None):
              onu['onu_index'], onu['model'], onu['profile'], onu['serial_no'],
              onu['phase_state'], onu['admin_state'], onu['omcc_state'], onu['online'],
              onu.get('rx_power'), onu.get('tx_power'), onu.get('distance_m')))
-    execute_db(OLT_DB, "UPDATE olt_profiles SET last_poll=?, last_status='ok' WHERE ip=?", (poll_time, ip))
+    _mark_olt_profile_status(profile, poll_time, 'ok')
 
     _save_session(ip, name, duration, len(onus), online_count, method, 'ok', '')
     _progress(progress_callback, 'Poll complete', f'{len(onus)} ONUs, {online_count} online in {duration}s')

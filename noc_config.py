@@ -282,5 +282,126 @@ ALERT_LOG_RETENTION_DAYS = 30
 OLT_DATA_RETENTION_DAYS = 30
 OLT_SESSION_RETENTION_DAYS = 30
 
+# Maximum log file size (50 MB) and retained tail size on trim (25 MB).
+MAX_LOG_FILE_BYTES = 50 * 1024 * 1024
+LOG_TRIM_TARGET_BYTES = 25 * 1024 * 1024
+
+_LOG_LOCKS_GUARD = threading.Lock()
+_LOG_LOCKS = {}
+
+
+def _get_log_lock(log_path):
+    key = os.path.abspath(log_path)
+    with _LOG_LOCKS_GUARD:
+        lock = _LOG_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _LOG_LOCKS[key] = lock
+        return lock
+
+
+def trim_log_file_if_needed(log_path, max_bytes=MAX_LOG_FILE_BYTES, keep_bytes=LOG_TRIM_TARGET_BYTES):
+    """Trim a log file to its newest `keep_bytes` (on a newline boundary) if it exceeds `max_bytes`."""
+    lock = _get_log_lock(log_path)
+    with lock:
+        try:
+            if not os.path.exists(log_path):
+                return False
+            size = os.path.getsize(log_path)
+            if size <= max_bytes:
+                return False
+            keep = min(max(1, keep_bytes), max_bytes)
+            tmp_path = f"{log_path}.trim.tmp"
+            with open(log_path, "rb") as src:
+                offset = max(0, size - keep)
+                src.seek(offset)
+                tail = src.read()
+                if offset > 0:
+                    nl = tail.find(b"\n")
+                    if nl != -1 and nl + 1 < len(tail):
+                        tail = tail[nl + 1:]
+            with open(tmp_path, "wb") as dst:
+                dst.write(tail)
+            os.replace(tmp_path, log_path)
+            return True
+        except Exception:
+            try:
+                tmp_path = f"{log_path}.trim.tmp"
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
+            return False
+
+
+def trim_all_logs_in_dir(logs_dir, max_bytes=MAX_LOG_FILE_BYTES, keep_bytes=LOG_TRIM_TARGET_BYTES):
+    """Enforce the size cap across all `.log` files in `logs_dir`."""
+    if not logs_dir or not os.path.isdir(logs_dir):
+        return
+    try:
+        for name in os.listdir(logs_dir):
+            if name.lower().endswith(".log"):
+                trim_log_file_if_needed(os.path.join(logs_dir, name), max_bytes=max_bytes, keep_bytes=keep_bytes)
+    except Exception:
+        pass
+
+
+def pipe_process_output_to_log(proc, log_path, max_bytes=MAX_LOG_FILE_BYTES, keep_bytes=LOG_TRIM_TARGET_BYTES):
+    """Stream a subprocess stdout/stderr pipe to `log_path` while keeping file size <= `max_bytes`."""
+    os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
+    trim_log_file_if_needed(log_path, max_bytes=max_bytes, keep_bytes=keep_bytes)
+
+    def _pump():
+        fh = None
+        current_size = 0
+        try:
+            fh = open(log_path, "ab")
+            try:
+                current_size = os.path.getsize(log_path)
+            except Exception:
+                current_size = 0
+            while True:
+                line = proc.stdout.readline()
+                if not line:
+                    break
+                if len(line) > max_bytes:
+                    line = line[-min(keep_bytes, max_bytes):]
+                if current_size + len(line) > max_bytes:
+                    try:
+                        fh.flush()
+                        fh.close()
+                    except Exception:
+                        pass
+                    fh = None
+                    trim_threshold = max(0, max_bytes - len(line))
+                    trim_log_file_if_needed(log_path, max_bytes=trim_threshold, keep_bytes=min(keep_bytes, trim_threshold))
+                    fh = open(log_path, "ab")
+                    try:
+                        current_size = os.path.getsize(log_path)
+                    except Exception:
+                        current_size = 0
+                fh.write(line)
+                fh.flush()
+                current_size += len(line)
+        except Exception:
+            pass
+        finally:
+            if fh is not None:
+                try:
+                    fh.flush()
+                    fh.close()
+                except Exception:
+                    pass
+            try:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+            except Exception:
+                pass
+
+    t = threading.Thread(target=_pump, daemon=True, name=f"log-pump-{os.path.basename(log_path)}")
+    t.start()
+    return t
+
+
 os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(BACKUP_DIR, exist_ok=True)

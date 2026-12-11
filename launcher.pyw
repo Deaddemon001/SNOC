@@ -50,14 +50,16 @@ def start_service(name, script):
     path    = os.path.join(INSTALL_DIR, script)
     log_dir = os.path.join(INSTALL_DIR, "logs")
     os.makedirs(log_dir, exist_ok=True)
+    log_path = os.path.join(log_dir, name.replace(' ', '_') + '.log')
+    cfg.trim_log_file_if_needed(log_path)
     kwargs = {}
     if sys.platform == 'win32':
         kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
-    with open(os.path.join(log_dir, name.replace(' ', '_') + '.log'), 'a') as log:
-        p = subprocess.Popen(
-            [PYTHON, '-u', path], cwd=INSTALL_DIR,
-            stdout=log, stderr=log, **kwargs
-        )
+    p = subprocess.Popen(
+        [PYTHON, '-u', path], cwd=INSTALL_DIR,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kwargs
+    )
+    cfg.pipe_process_output_to_log(p, log_path)
     processes[name] = p
 
 def stop_service(name):

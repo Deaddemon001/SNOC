@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useState, useMemo, useEffect } from 'react'
 import {
   Activity,
   FileText,
@@ -23,7 +23,7 @@ import {
 import { useAuth, ALL_TABS, roleLabel } from '../../context/AuthContext'
 import { useTheme } from '../../context/ThemeContext'
 import { SettingsModal } from './SettingsModal'
-import { NotificationsModal } from './NotificationsModal'
+import { NotificationsModal, NotificationItem, notificationKey } from './NotificationsModal'
 import { RestartModal } from './RestartModal'
 import { ShutdownModal } from './ShutdownModal'
 import { apiFetch } from '../../api'
@@ -60,15 +60,66 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ currentTab, onSelectTab, c
   const [restartTarget, setRestartTarget] = useState<string | null>(null)
   const [shutdownOpen, setShutdownOpen] = useState(false)
   const [pendingSyslog, setPendingSyslog] = useState(0)
-  usePolling(async () => {
-    if (!isAdmin) return
+  const [notifications, setNotifications] = useState<NotificationItem[]>([])
+  const [modalUnreadSnapshot, setModalUnreadSnapshot] = useState<Set<string>>(new Set())
+
+  const seenStorageKey = `snoc_notif_seen_${username || 'user'}`
+  const readSeenKeys = (): Set<string> => {
     try {
-      const response = await apiFetch<{ count: number }>('/api/syslog/pending-senders?count=1')
-      setPendingSyslog(response.count)
+      const raw = localStorage.getItem(seenStorageKey)
+      if (!raw) return new Set()
+      const parsed = JSON.parse(raw)
+      return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set()
     } catch {
-      setPendingSyslog(0)
+      return new Set()
     }
-  }, 10000)
+  }
+  const [seenNotifKeys, setSeenNotifKeys] = useState<Set<string>>(() => readSeenKeys())
+
+  useEffect(() => {
+    setSeenNotifKeys(readSeenKeys())
+  }, [username])
+
+  const markNotificationsSeen = (items: NotificationItem[]) => {
+    if (!items.length) return
+    const next = new Set(seenNotifKeys)
+    items.forEach(item => next.add(notificationKey(item)))
+    const capped = Array.from(next).slice(-150)
+    const finalSet = new Set(capped)
+    setSeenNotifKeys(finalSet)
+    try {
+      localStorage.setItem(seenStorageKey, JSON.stringify(capped))
+    } catch {}
+  }
+
+  usePolling(async () => {
+    if (isAdmin) {
+      try {
+        const response = await apiFetch<{ count: number }>('/api/syslog/pending-senders?count=1')
+        setPendingSyslog(response.count)
+      } catch {
+        setPendingSyslog(0)
+      }
+    }
+    try {
+      const list = await apiFetch<NotificationItem[]>('/api/notifications')
+      if (Array.isArray(list)) {
+        setNotifications(list)
+      }
+    } catch {}
+  }, 15000)
+
+  const unreadNotifications = useMemo(() => {
+    return notifications.filter(item => !seenNotifKeys.has(notificationKey(item)))
+  }, [notifications, seenNotifKeys])
+
+  const unreadCount = unreadNotifications.length
+
+  const handleOpenNotifications = () => {
+    setModalUnreadSnapshot(new Set(unreadNotifications.map(notificationKey)))
+    markNotificationsSeen(notifications)
+    setNotificationsOpen(true)
+  }
 
 
   const activeTabs = ALL_TABS.filter(t => (isAdmin ? true : visibleTabs.includes(t.id)))
@@ -217,13 +268,23 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ currentTab, onSelectTab, c
           <div className="flex items-center gap-2 sm:gap-3">
             <button
               type="button"
-              onClick={() => setNotificationsOpen(true)}
-              title="Notifications"
-              aria-label="Notifications"
+              onClick={handleOpenNotifications}
+              title={unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications'}
+              aria-label={unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications'}
               aria-haspopup="dialog"
-              className="rounded-lg border border-transparent p-2 text-slate-400 transition-colors hover:border-slate-800 hover:bg-slate-900 hover:text-slate-100 focus-visible:outline focus-visible:outline-cyan-400"
+              className="relative rounded-lg border border-transparent p-2 text-slate-400 transition-colors hover:border-slate-800 hover:bg-slate-900 hover:text-slate-100 focus-visible:outline focus-visible:outline-cyan-400"
             >
               <Bell aria-hidden="true" className="h-4 w-4" />
+              {unreadCount > 0 && (
+                <span
+                  aria-live="polite"
+                  className={`absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-mono font-bold flex items-center justify-center shadow-sm ring-2 ${
+                    theme === 'dark' ? 'ring-slate-950' : 'ring-[#e9eef2]'
+                  }`}
+                >
+                  {unreadCount > 99 ? '99+' : unreadCount}
+                </span>
+              )}
             </button>
             {/* Settings button */}
             <button
@@ -252,7 +313,17 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ currentTab, onSelectTab, c
       </div>
 
       {/* Modals */}
-      {notificationsOpen && <NotificationsModal key={username} onClose={() => setNotificationsOpen(false)} />}
+      {notificationsOpen && (
+        <NotificationsModal
+          key={username}
+          unreadKeys={modalUnreadSnapshot}
+          onSyncItems={fresh => {
+            setNotifications(fresh)
+            markNotificationsSeen(fresh)
+          }}
+          onClose={() => setNotificationsOpen(false)}
+        />
+      )}
       {settingsOpen && (
         <SettingsModal
           onClose={() => setSettingsOpen(false)}

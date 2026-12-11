@@ -91,7 +91,7 @@ Smart NOC is built around one main dashboard and several background services:
 - Per-user visible tab permissions for non-admin viewers
 - Global tab enable/disable controls from Settings
 - Signed-in users can change their password in **Settings → Change Password**.
-- The header bell opens **Recent notifications**. It shows failed sign-ins and password changes for the signed-in account, or account activity across SNOC for administrators. Users with access to **Alert Rules** also see recent network alerts and their delivery status, including events recorded in the app when no external channel was used.
+- The header bell displays an unread notification count badge and opens **Recent notifications**. It shows failed sign-ins and password changes for the signed-in account, or account activity across SNOC for administrators. Users with access to **Alert Rules** also see recent network alerts and their delivery status, including events recorded in the app when no external channel was used.
 - Admins can export and restore configuration in **User Admin** after entering their current password. New exports use AES-256-GCM with a separate backup passphrase. Save that passphrase for recovery. Old configuration exports remain readable under the original PostgreSQL password if their credential fields were encrypted.
 
 ### Monitoring and Collection
@@ -102,7 +102,7 @@ Smart NOC is built around one main dashboard and several background services:
   - **Reachability detection**: Hosts are checked via ICMP ping every 10s with a 5s timeout. If ICMP times out or is blocked, the monitor falls back to probing common TCP ports (80/443/22/8080) so that reachable services are not falsely reported offline when ICMP is deprioritized/blocked. A single successful check is enough to recover a host from `offline` (preventing flap-dampening lockout on flaky links).
   - **Alert labels**: Offline/unreachable alerts include the target's label alongside its IP (`Label (ip)`) across Email, Telegram, and Discord, falling back to the bare IP when no label is set.
 - TFTP backup receiver with MAC mapping for NAT gateways
-- Log viewer for local service logs with tail and search
+- Log viewer for local service logs with tail, search, and automatic 50 MB per-file size capping (`logs/*.log` retain the newest 25 MB on trim)
 - ONT lookup by GPON serial number, subscriber phone/PPPoE username, or OLT VLAN ID (`POST /api/onu/pppoe_lookup`, `POST /api/onu/vlan_lookup`) with full serial display, optical distance formatting (m/km), and Rx power curves
 - ONT Lookup keeps the 10 most recent distinct searches per signed-in account in the current browser profile. Select a recent search to run it again, or use **Clear history** to remove the saved searches.
 - **Database-First PPPoE / Subscriber ONT Search** accepts `{ppoe_username}` or a numeric service number. It queries PostgreSQL `onu_configs` with optical telemetry.
@@ -119,7 +119,7 @@ Smart NOC is built around one main dashboard and several background services:
   - Query specific ONUs on demand directly through OLT CLI (`POST /api/onu/live_status` via `fetch_single_onu_live`) without initiating full OLT discovery or bulk inventory polling.
   - Returns real-time link state (Online, Offline, Dying Gasp), optical Rx/Tx power (dBm), fiber distance, device uptime, and firmware version.
   - Interactive "Get Live Status" action with instant status badge indicator, animated loading indicator, and inline enrichment of the latest historical lookup record.
-- **Enhanced ONU Modal & Historical Poll Snapshot Inspector (View ONUs)**: Summary statistics cards (Total ONUs, Online ONUs count & %, Offline ONUs, Dying Gasp, Avg/Min Rx Power, Max Fiber Span), Poll Date and Poll Time dropdown selectors to view any historical poll snapshot (`/api/olt/poll_dates` & `/api/olt/poll_times`), dynamic PON Port filter dropdown, Status filter, and 1-click CSV snapshot export.
+- **Enhanced ONU Modal & Historical Poll Snapshot Inspector (View ONUs)**: Summary statistics cards (Total ONUs, Online ONUs count & %, Offline ONUs, Dying Gasp, Avg/Min Rx Power, Max Fiber Span), Poll Date and Poll Time dropdown selectors to view any historical poll snapshot (`/api/olt/poll_dates` & `/api/olt/poll_times`), clickable ascending/descending sorting and per-column filtering across all 9 headings (PON, ONU ID, Status, Serial No, Name / Model, Rx Power, Tx Power, Distance, State), and 1-click CSV snapshot export.
 - **Uplink Traffic Interface Telemetry & Bandwidth Curve Visualizer**: Real-time and historical throughput charting (Mbps / Gbps / Kbps) with multi-interface line/dash rendering for all configured ports, live Peak & Low bandwidth rate metrics banner, and on-demand "Poll Uplink Now" live triggers.
 - **High-Resilience API Polling Client**: 180s (3-minute) timeout management with signal chaining for long-running SSH/Telnet polling operations and targeted live ONT diagnostics, eliminating premature abort errors.
 - Automatic background polling scheduler (`olt_job_scheduler` daemon) supporting configurable recurring intervals (5 to 1440 min) and one-time execution for ONU list, uplink traffic, and running-config collection

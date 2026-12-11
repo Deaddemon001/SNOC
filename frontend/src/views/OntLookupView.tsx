@@ -255,7 +255,10 @@ export const OntLookupView: React.FC<{ username: string }> = ({ username }) => {
   }
 
   const handleDirectPollConfig = async (oltId: string) => {
-    if (!oltId) return
+    if (!oltId) {
+      setPollConfigMsg('Select an OLT profile from the dropdown first to poll its running config.')
+      return
+    }
     setPollConfigLoading(true)
     setPollConfigMsg('Connecting to OLT and reading running-configs...')
 
@@ -565,7 +568,7 @@ export const OntLookupView: React.FC<{ username: string }> = ({ username }) => {
                 <button
                   type="button"
                   onClick={() => handleDirectPollConfig(pollConfigOltId)}
-                  disabled={!pollConfigOltId || pollConfigLoading}
+                  disabled={pollConfigLoading}
                   className="px-3 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 rounded-lg font-bold text-xs flex items-center gap-1 disabled:opacity-40 transition-all"
                 >
                   <RefreshCw className={`w-3 h-3 ${pollConfigLoading ? 'animate-spin' : ''}`} />

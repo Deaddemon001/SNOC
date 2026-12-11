@@ -84,6 +84,12 @@
   background-color: var(--raised) !important;
 }
 
+.light .from-slate-900 {
+  --tw-gradient-from: var(--surface) var(--tw-gradient-from-position) !important;
+  --tw-gradient-to: rgb(242 245 247 / 0) var(--tw-gradient-to-position) !important;
+  --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to) !important;
+}
+
 .light .border-slate-800,
 .light .border-slate-800\/90,
 .light .border-slate-800\/80,

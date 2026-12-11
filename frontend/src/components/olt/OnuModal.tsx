@@ -1,6 +1,55 @@
 import React, { useState, useEffect, useMemo } from 'react'
-import { X, Search, Radio, RefreshCw, Download, Activity, Wifi, WifiOff, Zap, Calendar, Clock } from 'lucide-react'
+import {
+  X,
+  Search,
+  Radio,
+  RefreshCw,
+  Download,
+  Activity,
+  Wifi,
+  WifiOff,
+  Zap,
+  Calendar,
+  Clock,
+  ArrowUp,
+  ArrowDown,
+  ArrowUpDown,
+  Filter
+} from 'lucide-react'
 import { apiFetch } from '../../api'
+
+type OnuSortKey =
+  | 'pon'
+  | 'onu_id'
+  | 'status'
+  | 'serial_no'
+  | 'name_model'
+  | 'rx_power'
+  | 'tx_power'
+  | 'distance'
+  | 'state'
+
+type SortDir = 'asc' | 'desc'
+
+interface ColumnFilters {
+  onu_id: string
+  serial_no: string
+  name_model: string
+  rx_band: string
+  tx_filter: string
+  distance_filter: string
+  state: string
+}
+
+const EMPTY_COL_FILTERS: ColumnFilters = {
+  onu_id: '',
+  serial_no: '',
+  name_model: '',
+  rx_band: '',
+  tx_filter: '',
+  distance_filter: '',
+  state: ''
+}
 
 interface OnuModalProps {
   name: string
@@ -17,6 +66,10 @@ export const OnuModal: React.FC<OnuModalProps> = ({ name, ip, onus: initialOnus,
   const [filter, setFilter] = useState('')
   const [selectedPon, setSelectedPon] = useState<string>('')
   const [selectedStatus, setSelectedStatus] = useState<string>('')
+  const [sortKey, setSortKey] = useState<OnuSortKey | null>(null)
+  const [sortDir, setSortDir] = useState<SortDir>('asc')
+  const [showColumnFilters, setShowColumnFilters] = useState<boolean>(true)
+  const [colFilters, setColFilters] = useState<ColumnFilters>(EMPTY_COL_FILTERS)
 
   // Historical poll snapshot picker states
   const [pollDates, setPollDates] = useState<any[]>([])
@@ -177,9 +230,69 @@ export const OnuModal: React.FC<OnuModalProps> = ({ name, ip, onus: initialOnus,
     }
   }, [onus])
 
-  // Filtered ONUs
+  const toggleSort = (key: OnuSortKey) => {
+    if (sortKey !== key) {
+      setSortKey(key)
+      setSortDir('asc')
+    } else if (sortDir === 'asc') {
+      setSortDir('desc')
+    } else {
+      setSortKey(null)
+      setSortDir('asc')
+    }
+  }
+
+  const hasActiveFilters = Boolean(
+    filter ||
+    selectedPon ||
+    selectedStatus ||
+    sortKey ||
+    Object.values(colFilters).some(v => v.trim() !== '')
+  )
+
+  const clearAllFilters = () => {
+    setFilter('')
+    setSelectedPon('')
+    setSelectedStatus('')
+    setSortKey(null)
+    setSortDir('asc')
+    setColFilters(EMPTY_COL_FILTERS)
+  }
+
+  const parsePonParts = (o: any): [number, number] => {
+    const raw = String(o.pon_port || o.onu_index || '').trim()
+    const match = raw.match(/(\d+)\s*\/\s*(\d+)/)
+    if (match) return [parseInt(match[1], 10), parseInt(match[2], 10)]
+    const num = parseInt(raw.replace(/\D/g, ''), 10)
+    return [0, isNaN(num) ? Number.MAX_SAFE_INTEGER : num]
+  }
+
+  const getDistanceNum = (o: any): number | null => {
+    const d = o.distance_m ?? o.distance
+    if (d == null || d === '') return null
+    const num = Number(d)
+    return !isNaN(num) && num >= 0 ? num : null
+  }
+
+  const getPowerNum = (val: any): number | null => {
+    if (val == null || val === '') return null
+    const num = Number(val)
+    return isNaN(num) ? null : num
+  }
+
+  // Unique phase/state options for the State column filter
+  const stateOptions = useMemo(() => {
+    const set = new Set<string>()
+    onus.forEach(o => {
+      const st = String(o.phase_state || o.state || (isOnline(o) ? 'working' : 'offline')).trim().toLowerCase()
+      if (st) set.add(st)
+    })
+    return Array.from(set).sort()
+  }, [onus])
+
+  // Filtered and Sorted ONUs
   const filtered = useMemo(() => {
-    return onus.filter(o => {
+    const list = onus.filter(o => {
       // PON filter
       if (selectedPon) {
         const p = o.pon_port != null ? String(o.pon_port).trim() : ''
@@ -190,6 +303,51 @@ export const OnuModal: React.FC<OnuModalProps> = ({ name, ip, onus: initialOnus,
       if (selectedStatus === 'online' && !isOnline(o)) return false
       if (selectedStatus === 'offline' && isOnline(o)) return false
       if (selectedStatus === 'gasp' && !isDyingGasp(o)) return false
+
+      // Per-column filters
+      if (colFilters.onu_id.trim()) {
+        const q = colFilters.onu_id.trim().toLowerCase()
+        if (!String(o.onu_id ?? '').toLowerCase().includes(q)) return false
+      }
+      if (colFilters.serial_no.trim()) {
+        const q = colFilters.serial_no.trim().toLowerCase()
+        if (!String(o.serial_no || '').toLowerCase().includes(q)) return false
+      }
+      if (colFilters.name_model.trim()) {
+        const q = colFilters.name_model.trim().toLowerCase()
+        const nm = `${o.onu_name || ''} ${o.model || ''}`.toLowerCase()
+        if (!nm.includes(q)) return false
+      }
+      if (colFilters.rx_band) {
+        const rx = getPowerNum(o.rx_power)
+        if (colFilters.rx_band === 'good' && (rx == null || rx < -24)) return false
+        if (colFilters.rx_band === 'warn' && (rx == null || rx >= -24 || rx < -27)) return false
+        if (colFilters.rx_band === 'crit' && (rx == null || rx >= -27)) return false
+        if (colFilters.rx_band === 'na' && rx != null) return false
+      }
+      if (colFilters.tx_filter.trim()) {
+        const q = colFilters.tx_filter.trim().toLowerCase()
+        const txStr = o.tx_power != null && o.tx_power !== '' ? Number(o.tx_power).toFixed(2) : ''
+        if (!txStr.toLowerCase().includes(q)) return false
+      }
+      if (colFilters.distance_filter.trim()) {
+        const q = colFilters.distance_filter.trim().toLowerCase()
+        const distNum = getDistanceNum(o)
+        if (q.startsWith('<=') || q.startsWith('<')) {
+          const limit = Number(q.replace(/^<=?/, '').trim())
+          if (!isNaN(limit) && (distNum == null || (q.startsWith('<=') ? distNum > limit : distNum >= limit))) return false
+        } else if (q.startsWith('>=') || q.startsWith('>')) {
+          const limit = Number(q.replace(/^>=?/, '').trim())
+          if (!isNaN(limit) && (distNum == null || (q.startsWith('>=') ? distNum < limit : distNum <= limit))) return false
+        } else {
+          const distStr = distNum != null ? `${distNum} ${formatDistance(distNum)}`.toLowerCase() : ''
+          if (!distStr.includes(q)) return false
+        }
+      }
+      if (colFilters.state) {
+        const st = String(o.phase_state || o.state || (isOnline(o) ? 'working' : 'offline')).trim().toLowerCase()
+        if (st !== colFilters.state) return false
+      }
 
       // Text search
       if (filter) {
@@ -208,7 +366,58 @@ export const OnuModal: React.FC<OnuModalProps> = ({ name, ip, onus: initialOnus,
 
       return true
     })
-  }, [onus, selectedPon, selectedStatus, filter])
+
+    if (!sortKey) return list
+
+    const mult = sortDir === 'asc' ? 1 : -1
+    const compareNullableNum = (a: number | null, b: number | null) => {
+      if (a == null && b == null) return 0
+      if (a == null) return 1
+      if (b == null) return -1
+      return (a - b) * mult
+    }
+    const compareStr = (a: string, b: string) => {
+      if (!a && !b) return 0
+      if (!a) return 1
+      if (!b) return -1
+      return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }) * mult
+    }
+
+    return [...list].sort((a, b) => {
+      switch (sortKey) {
+        case 'pon': {
+          const [slotA, portA] = parsePonParts(a)
+          const [slotB, portB] = parsePonParts(b)
+          if (slotA !== slotB) return (slotA - slotB) * mult
+          if (portA !== portB) return (portA - portB) * mult
+          return compareNullableNum(getPowerNum(a.onu_id), getPowerNum(b.onu_id))
+        }
+        case 'onu_id':
+          return compareNullableNum(getPowerNum(a.onu_id), getPowerNum(b.onu_id))
+        case 'status': {
+          const rank = (o: any) => (isOnline(o) ? 0 : isDyingGasp(o) ? 1 : 2)
+          return (rank(a) - rank(b)) * mult
+        }
+        case 'serial_no':
+          return compareStr(String(a.serial_no || ''), String(b.serial_no || ''))
+        case 'name_model':
+          return compareStr(String(a.onu_name || a.model || ''), String(b.onu_name || b.model || ''))
+        case 'rx_power':
+          return compareNullableNum(getPowerNum(a.rx_power), getPowerNum(b.rx_power))
+        case 'tx_power':
+          return compareNullableNum(getPowerNum(a.tx_power), getPowerNum(b.tx_power))
+        case 'distance':
+          return compareNullableNum(getDistanceNum(a), getDistanceNum(b))
+        case 'state':
+          return compareStr(
+            String(a.phase_state || a.state || (isOnline(a) ? 'working' : 'offline')),
+            String(b.phase_state || b.state || (isOnline(b) ? 'working' : 'offline'))
+          )
+        default:
+          return 0
+      }
+    })
+  }, [onus, selectedPon, selectedStatus, colFilters, filter, sortKey, sortDir])
 
   // Export CSV
   const handleExportCsv = () => {
@@ -368,9 +577,9 @@ export const OnuModal: React.FC<OnuModalProps> = ({ name, ip, onus: initialOnus,
         </div>
 
         {/* Filter Bar */}
-        <div className="p-3 sm:p-4 border-b border-slate-800 bg-slate-950/60 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+        <div className="p-3 sm:p-4 border-b border-slate-800 bg-slate-950/60 flex flex-wrap items-center gap-2.5">
           {/* Historical Poll Selector Dropdowns */}
-          <div className="flex flex-wrap items-center gap-2 border-r border-slate-800 pr-3">
+          <div className="flex flex-wrap items-center gap-2 sm:border-r sm:border-slate-800 sm:pr-3">
             {/* Poll Date Dropdown */}
             <div className="flex items-center gap-1 text-xs font-mono text-slate-400">
               <Calendar className="w-3.5 h-3.5 text-cyan-400" />
@@ -423,7 +632,7 @@ export const OnuModal: React.FC<OnuModalProps> = ({ name, ip, onus: initialOnus,
           </div>
 
           {/* Text search */}
-          <div className="relative flex-1">
+          <div className="relative flex-1 min-w-[200px]">
             <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -435,7 +644,7 @@ export const OnuModal: React.FC<OnuModalProps> = ({ name, ip, onus: initialOnus,
           </div>
 
           {/* PON Port Filter Dropdown */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="relative min-w-[150px]">
               <select
                 value={selectedPon}
@@ -465,6 +674,70 @@ export const OnuModal: React.FC<OnuModalProps> = ({ name, ip, onus: initialOnus,
               </select>
             </div>
 
+            {/* Sort By Dropdown */}
+            <div className="flex items-center gap-1">
+              <select
+                value={sortKey || ''}
+                onChange={e => {
+                  const val = e.target.value as OnuSortKey | ''
+                  if (!val) {
+                    setSortKey(null)
+                    setSortDir('asc')
+                  } else {
+                    setSortKey(val)
+                    setSortDir('asc')
+                  }
+                }}
+                aria-label="Sort ONUs by column"
+                className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-cyan-300 focus:outline-none focus:border-cyan-500 font-mono cursor-pointer"
+              >
+                <option value="">Sort: Default</option>
+                <option value="pon">Sort: PON Port</option>
+                <option value="onu_id">Sort: ONU ID</option>
+                <option value="status">Sort: Status</option>
+                <option value="serial_no">Sort: Serial No</option>
+                <option value="name_model">Sort: Name / Model</option>
+                <option value="rx_power">Sort: Rx Power</option>
+                <option value="tx_power">Sort: Tx Power</option>
+                <option value="distance">Sort: Distance</option>
+                <option value="state">Sort: State</option>
+              </select>
+              {sortKey && (
+                <button
+                  type="button"
+                  onClick={() => setSortDir(prev => (prev === 'asc' ? 'desc' : 'asc'))}
+                  title={sortDir === 'asc' ? 'Ascending (click for Descending)' : 'Descending (click for Ascending)'}
+                  className="p-1.5 rounded-lg bg-slate-900 border border-slate-700 text-cyan-300 hover:border-cyan-500 transition-colors"
+                >
+                  {sortDir === 'asc' ? <ArrowUp className="w-3.5 h-3.5" /> : <ArrowDown className="w-3.5 h-3.5" />}
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowColumnFilters(v => !v)}
+              title="Toggle column filter row"
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-mono border flex items-center gap-1 transition-colors ${
+                showColumnFilters
+                  ? 'bg-cyan-500/10 border-cyan-500/40 text-cyan-300'
+                  : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Filter className="w-3 h-3" />
+              <span>Filters</span>
+            </button>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={clearAllFilters}
+                className="px-2 py-1.5 rounded-lg text-xs font-mono bg-rose-500/10 border border-rose-500/30 text-rose-400 hover:bg-rose-500/20 transition-colors"
+              >
+                Reset
+              </button>
+            )}
+
             <span className="text-xs font-mono text-slate-400 whitespace-nowrap pl-1">
               {filtered.length} showing
             </span>
@@ -480,18 +753,155 @@ export const OnuModal: React.FC<OnuModalProps> = ({ name, ip, onus: initialOnus,
             </div>
           ) : (
             <table className="w-full text-left text-xs font-mono">
-              <thead className="sticky top-0 bg-slate-950 border-b border-slate-800 text-[10px] uppercase text-slate-400">
+              <thead className="sticky top-0 z-10 bg-slate-950 border-b border-slate-800 text-[10px] uppercase text-slate-400">
                 <tr>
-                  <th className="py-2.5 px-3">PON</th>
-                  <th className="py-2.5 px-3">ONU ID</th>
-                  <th className="py-2.5 px-3">Status</th>
-                  <th className="py-2.5 px-3">Serial No</th>
-                  <th className="py-2.5 px-3">Name / Model</th>
-                  <th className="py-2.5 px-3">Rx Power</th>
-                  <th className="py-2.5 px-3">Tx Power</th>
-                  <th className="py-2.5 px-3">Distance</th>
-                  <th className="py-2.5 px-3">State</th>
+                  {(
+                    [
+                      { key: 'pon', label: 'PON' },
+                      { key: 'onu_id', label: 'ONU ID' },
+                      { key: 'status', label: 'Status' },
+                      { key: 'serial_no', label: 'Serial No' },
+                      { key: 'name_model', label: 'Name / Model' },
+                      { key: 'rx_power', label: 'Rx Power' },
+                      { key: 'tx_power', label: 'Tx Power' },
+                      { key: 'distance', label: 'Distance' },
+                      { key: 'state', label: 'State' }
+                    ] as { key: OnuSortKey; label: string }[]
+                  ).map(col => {
+                    const active = sortKey === col.key
+                    return (
+                      <th key={col.key} className="py-2.5 px-3 select-none">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort(col.key)}
+                          title={`Sort by ${col.label} (${active ? (sortDir === 'asc' ? 'ascending — click for descending' : 'descending — click to clear') : 'click for ascending'})`}
+                          className={`inline-flex items-center gap-1 uppercase tracking-wider font-bold transition-colors whitespace-nowrap ${
+                            active ? 'text-cyan-300' : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          <span>{col.label}</span>
+                          {active ? (
+                            sortDir === 'asc' ? (
+                              <ArrowUp className="w-3 h-3 text-cyan-400 shrink-0" />
+                            ) : (
+                              <ArrowDown className="w-3 h-3 text-cyan-400 shrink-0" />
+                            )
+                          ) : (
+                            <ArrowUpDown className="w-3 h-3 opacity-50 shrink-0" />
+                          )}
+                        </button>
+                      </th>
+                    )
+                  })}
                 </tr>
+                {showColumnFilters && (
+                  <tr className="bg-slate-900/95 border-t border-slate-800/80 normal-case font-normal">
+                    <th className="py-1.5 px-2">
+                      <select
+                        value={selectedPon}
+                        onChange={e => setSelectedPon(e.target.value)}
+                        aria-label="Filter by PON"
+                        className="w-full bg-slate-950 border border-slate-800 rounded px-1.5 py-1 text-[10px] text-cyan-300 focus:outline-none focus:border-cyan-500"
+                      >
+                        <option value="">All PON</option>
+                        {ponOptions.map(p => (
+                          <option key={p.value} value={p.value}>{p.label}</option>
+                        ))}
+                      </select>
+                    </th>
+                    <th className="py-1.5 px-2">
+                      <input
+                        type="text"
+                        value={colFilters.onu_id}
+                        onChange={e => setColFilters({ ...colFilters, onu_id: e.target.value })}
+                        placeholder="ID..."
+                        aria-label="Filter by ONU ID"
+                        className="w-16 bg-slate-950 border border-slate-800 rounded px-1.5 py-1 text-[10px] text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                      />
+                    </th>
+                    <th className="py-1.5 px-2">
+                      <select
+                        value={selectedStatus}
+                        onChange={e => setSelectedStatus(e.target.value)}
+                        aria-label="Filter by Status"
+                        className="w-full bg-slate-950 border border-slate-800 rounded px-1.5 py-1 text-[10px] text-slate-200 focus:outline-none focus:border-cyan-500"
+                      >
+                        <option value="">All</option>
+                        <option value="online">Online</option>
+                        <option value="offline">Offline</option>
+                        <option value="gasp">Dying Gasp</option>
+                      </select>
+                    </th>
+                    <th className="py-1.5 px-2">
+                      <input
+                        type="text"
+                        value={colFilters.serial_no}
+                        onChange={e => setColFilters({ ...colFilters, serial_no: e.target.value })}
+                        placeholder="Serial..."
+                        aria-label="Filter by Serial No"
+                        className="w-full min-w-[88px] bg-slate-950 border border-slate-800 rounded px-1.5 py-1 text-[10px] text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                      />
+                    </th>
+                    <th className="py-1.5 px-2">
+                      <input
+                        type="text"
+                        value={colFilters.name_model}
+                        onChange={e => setColFilters({ ...colFilters, name_model: e.target.value })}
+                        placeholder="Name/Model..."
+                        aria-label="Filter by Name or Model"
+                        className="w-full min-w-[90px] bg-slate-950 border border-slate-800 rounded px-1.5 py-1 text-[10px] text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                      />
+                    </th>
+                    <th className="py-1.5 px-2">
+                      <select
+                        value={colFilters.rx_band}
+                        onChange={e => setColFilters({ ...colFilters, rx_band: e.target.value })}
+                        aria-label="Filter by Rx Power"
+                        className="w-full bg-slate-950 border border-slate-800 rounded px-1.5 py-1 text-[10px] text-slate-200 focus:outline-none focus:border-cyan-500"
+                      >
+                        <option value="">All Rx</option>
+                        <option value="good">Good (&ge; -24)</option>
+                        <option value="warn">Warn (-24..-27)</option>
+                        <option value="crit">Weak (&lt; -27)</option>
+                        <option value="na">N/A</option>
+                      </select>
+                    </th>
+                    <th className="py-1.5 px-2">
+                      <input
+                        type="text"
+                        value={colFilters.tx_filter}
+                        onChange={e => setColFilters({ ...colFilters, tx_filter: e.target.value })}
+                        placeholder="Tx..."
+                        aria-label="Filter by Tx Power"
+                        className="w-16 bg-slate-950 border border-slate-800 rounded px-1.5 py-1 text-[10px] text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                      />
+                    </th>
+                    <th className="py-1.5 px-2">
+                      <input
+                        type="text"
+                        value={colFilters.distance_filter}
+                        onChange={e => setColFilters({ ...colFilters, distance_filter: e.target.value })}
+                        placeholder="m or <=1000"
+                        title="Type meters or <=1000 / >500"
+                        aria-label="Filter by Distance"
+                        className="w-24 bg-slate-950 border border-slate-800 rounded px-1.5 py-1 text-[10px] text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                      />
+                    </th>
+                    <th className="py-1.5 px-2">
+                      <select
+                        value={colFilters.state}
+                        onChange={e => setColFilters({ ...colFilters, state: e.target.value })}
+                        aria-label="Filter by State"
+                        className="w-full bg-slate-950 border border-slate-800 rounded px-1.5 py-1 text-[10px] text-slate-200 focus:outline-none focus:border-cyan-500"
+                      >
+                        <option value="">All</option>
+                        {stateOptions.map(st => (
+                          <option key={st} value={st}>{st}</option>
+                        ))}
+                      </select>
+                    </th>
+                  </tr>
+                )}
               </thead>
               <tbody className="divide-y divide-slate-800/60">
                 {!filtered.length ? (

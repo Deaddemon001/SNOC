@@ -728,11 +728,21 @@ def build_full_backup():
         raise RuntimeError("Unable to connect to PostgreSQL")
     try:
         conn.set_session(isolation_level='REPEATABLE READ', readonly=True)
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'public'"
+        )
+        existing_tables = {row[0] for row in cur.fetchall()}
+        cur.close()
         return {
             'version':    APP_VERSION,
             'database':   'postgres',
             'created_at': datetime.datetime.now().isoformat(),
-            'tables':     {table: _table_rows(conn, table) for table in FULL_BACKUP_TABLES},
+            'tables':     {
+                table: (_table_rows(conn, table) if table in existing_tables else [])
+                for table in FULL_BACKUP_TABLES
+            },
         }
     finally:
         conn.close()
@@ -797,6 +807,21 @@ def restore_full_backup(backup_payload, *, legacy=True):
             if cur.fetchone() is not None:
                 raise ValueError("The restore would leave an OLT poll job without its profile.")
 
+        if 'ping_targets' in names:
+            cur.execute(
+                "DELETE FROM ping_status WHERE ip NOT IN (SELECT ip FROM ping_targets WHERE enabled=1)"
+            )
+            cur.execute(
+                """INSERT INTO ping_status (ip, name, website, status, added_at)
+                   SELECT ip, name, COALESCE(website, ''), 'unknown', COALESCE(added_at, %s)
+                   FROM ping_targets
+                   WHERE enabled=1
+                   ON CONFLICT (ip) DO UPDATE SET
+                       name = EXCLUDED.name,
+                       website = EXCLUDED.website""",
+                (datetime.datetime.now().isoformat(),),
+            )
+
         for table_name in names:
             if 'id' in _table_columns(conn, table_name):
                 cur.execute("SELECT pg_get_serial_sequence(%s, 'id')", (table_name,))
@@ -847,6 +872,10 @@ def retention_cleanup_worker():
             run_retention_cleanup()
         except Exception as e:
             print(f"[RETENTION] Cleanup error: {e}")
+        try:
+            _cfg.trim_all_logs_in_dir(LOGS_DIR)
+        except Exception:
+            pass
         time.sleep(3600)
 
 def heartbeat_worker(service_name):
@@ -921,6 +950,7 @@ def log_user_auth(username, event_type, ip_address, status):
     try:
         os.makedirs(LOGS_DIR, exist_ok=True)
         log_path = os.path.join(LOGS_DIR, 'user_auth.log')
+        _cfg.trim_log_file_if_needed(log_path)
         now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         with open(log_path, 'a') as f:
             f.write(f"[{now}] User: {username} | IP: {ip_address} | Event: {event_type} | Status: {status}\n")
@@ -1055,6 +1085,41 @@ def change_password():
         return jsonify({'error': 'Password changed in another session. Sign in again and retry.'}), 409
     session['account_marker'] = _account_marker(username, new_hash, new_salt, session['role'])
     return jsonify({'success': True})
+
+
+_verify_pw_attempts = {}
+
+
+@app.route('/api/auth/verify_password', methods=['POST'])
+@login_required
+def verify_current_password():
+    data = request.get_json(silent=True) or {}
+    password = data.get('password', '')
+    username = session.get('username')
+    if not isinstance(password, str) or not password:
+        return jsonify({'valid': False, 'error': 'Enter your administrator password'}), 400
+
+    key = f"{username}:{request.remote_addr or ''}"
+    now = time.time()
+    recent = [t for t in _verify_pw_attempts.get(key, []) if now - t < 300]
+    if len(recent) >= 15:
+        return jsonify({'valid': False, 'error': 'Too many password verification attempts. Wait a few minutes.'}), 429
+
+    try:
+        users = query_db(AUTH_DB, "SELECT password, salt, role FROM users WHERE username=?", (username,), raise_on_error=True)
+    except DatabaseUnavailable:
+        return jsonify({'valid': False, 'error': 'Database unavailable. Please try again shortly.'}), 503
+
+    if not users:
+        return jsonify({'valid': False, 'error': 'User not found'}), 404
+    user = users[0]
+    if not verify_password(password, user['password'], user['salt']):
+        recent.append(now)
+        _verify_pw_attempts[key] = recent
+        return jsonify({'valid': False, 'error': 'Administrator password is incorrect'})
+
+    _verify_pw_attempts.pop(key, None)
+    return jsonify({'valid': True})
 
 
 # ── USER MANAGEMENT (admin only) ──────────────────────────────────────────────
@@ -1587,11 +1652,15 @@ def _restart_single_service(service_name):
     script_path = os.path.join(BASE_DIR, script)
     log_file = os.path.join(LOGS_DIR, f"{service_name}.log")
     os.makedirs(LOGS_DIR, exist_ok=True)
-    out_fh = open(log_file, 'a')
+    _cfg.trim_log_file_if_needed(log_file)
     kwargs = {}
     if sys.platform == 'win32':
         kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
-    subprocess.Popen([py_exe, script_path], cwd=BASE_DIR, stdout=out_fh, stderr=out_fh, **kwargs)
+    proc = subprocess.Popen(
+        [py_exe, '-u', script_path], cwd=BASE_DIR,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kwargs
+    )
+    _cfg.pipe_process_output_to_log(proc, log_file)
     return True, f"{service_name.upper()} service restarted successfully."
 
 def _restart_all_app():
@@ -2667,6 +2736,15 @@ def start_ping_thread(ip):
 
 def resume_ping_targets():
     try:
+        execute_db(
+            PING_DB,
+            """INSERT INTO ping_status (ip, name, website, status, added_at)
+               SELECT ip, name, COALESCE(website, ''), 'unknown', COALESCE(added_at, ?)
+               FROM ping_targets
+               WHERE enabled=1
+               ON CONFLICT (ip) DO NOTHING""",
+            (datetime.datetime.now().isoformat(),),
+        )
         rows = query_db(PING_DB, "SELECT ip FROM ping_targets WHERE enabled=1")
         enabled_ips = {r['ip'] for r in rows if r.get('ip')}
         for ip in enabled_ips:
@@ -3171,7 +3249,12 @@ def _backup_cipher(passphrase, salt):
 
 
 def _backup_request():
-    if not request.is_secure and request.remote_addr not in ('127.0.0.1', '::1'):
+    forwarded_https = (
+        _cfg.PROXY_MODE
+        and request.remote_addr in ('127.0.0.1', '::1')
+        and request.headers.get('X-Forwarded-Proto', '').lower() == 'https'
+    )
+    if not request.is_secure and not forwarded_https and request.remote_addr not in ('127.0.0.1', '::1'):
         return None, (jsonify({'error': 'Use HTTPS for remote backup operations'}), 400)
     if not _CRYPTO_AVAILABLE:
         return None, (jsonify({'error': 'Backup encryption is unavailable'}), 503)
@@ -3205,7 +3288,7 @@ def backup_download():
     try:
         salt, nonce = os.urandom(16), os.urandom(12)
         ciphertext = _backup_cipher(passphrase, salt).encrypt(
-            nonce, json.dumps(build_full_backup()).encode(), _BACKUP_FORMAT.encode())
+            nonce, json.dumps(build_full_backup(), default=str).encode(), _BACKUP_FORMAT.encode())
     except Exception:
         app.logger.exception('Backup export failed')
         return jsonify({'error': 'Unable to create an encrypted backup'}), 503
@@ -3239,6 +3322,7 @@ def backup_restore():
         return jsonify({'error': 'Invalid backup file'}), 400
     try:
         restored = restore_full_backup(payload, legacy=legacy)
+        resume_ping_targets()
         session.clear()
         return jsonify({'success': True, 'restored': restored})
     except ValueError as e:
@@ -3305,6 +3389,37 @@ def save_tftp_config():
     return jsonify({'success': True})
 
 
+def _resolve_tftp_file_path(row):
+    raw_path = (row.get('file_path') or '').strip()
+    if raw_path and os.path.isfile(raw_path):
+        return raw_path
+
+    stored_name = os.path.basename(str(row.get('stored_name') or '').strip())
+    if not stored_name:
+        return None
+
+    candidate_dirs = []
+    try:
+        cfg_rows = query_db(TFTP_DB, "SELECT backup_dir FROM tftp_config WHERE id=1")
+        if cfg_rows and cfg_rows[0].get('backup_dir'):
+            candidate_dirs.append(cfg_rows[0]['backup_dir'])
+    except Exception:
+        pass
+    candidate_dirs.append(BACKUP_DIR)
+
+    for base_dir in candidate_dirs:
+        if not base_dir:
+            continue
+        base_abs = os.path.abspath(base_dir)
+        candidate = os.path.abspath(os.path.join(base_abs, stored_name))
+        try:
+            if os.path.commonpath([base_abs, candidate]) == base_abs and os.path.isfile(candidate):
+                return candidate
+        except ValueError:
+            continue
+    return None
+
+
 @app.route('/api/tftp/download/<int:file_id>')
 @login_required
 def tftp_download(file_id):
@@ -3313,12 +3428,12 @@ def tftp_download(file_id):
         return jsonify({'error': 'File not found'}), 404
     row = rows[0]
 
-    file_path = row['file_path']
-    if not os.path.exists(file_path):
+    file_path = _resolve_tftp_file_path(row)
+    if not file_path:
         return jsonify({'error': 'File missing from disk'}), 404
     from flask import send_file
-    return send_file(file_path, as_attachment=True,
-                     download_name=row['stored_name'])
+    dl_name = os.path.basename(str(row.get('stored_name') or row.get('filename') or f'backup_{file_id}'))
+    return send_file(file_path, as_attachment=True, download_name=dl_name)
 
 @app.route('/api/tftp/delete/<int:file_id>', methods=['POST'])
 @login_required
