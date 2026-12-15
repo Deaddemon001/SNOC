@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Added
+- **Network Map cable status**: Up links show animated green dots and down links show a red ×. Recent stored uplink readings supply initial status for mapped OLT ports without a Syslog event. The map sends no additional OLT polls.
 - **Network Map equipment and sites**: Added an Other device with editable WAN and LAN ports and a searchable site picker that can create and retain empty sites.
 - **Network Map**: Map GPON and EPON OLTs, switches, routers, ONTs, and ISP handoffs across sites. Connect named ports, record VLAN tagging, highlight an ISP or VLAN, and see management reachability and the latest successful ONT inventory counts. Approved mapped Syslog port events update the corresponding cable without additional OLT polling. Encrypted system backups include the map configuration.
 - **App-Wide Trigger Validation & Live Password Feedback**: Added `POST /api/auth/verify_password` in `api.py` for live administrator password validation on blur in `UsersView.tsx`, live passphrase/password match hints in `UsersView.tsx` and `SettingsModal.tsx`, and clickable trigger validation with inline `StatusMessage` guidance across `UsersView.tsx`, `SettingsModal.tsx`, `OntLookupView.tsx`, `UplinkTrafficView.tsx`, `AlertsView.tsx`, `OltConnectView.tsx`, `TftpBackupsView.tsx`, and `PingMonitorView.tsx`.

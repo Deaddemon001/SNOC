@@ -4,6 +4,7 @@ import { apiFetch } from '../api'
 import { usePolling } from '../hooks/usePolling'
 import { DeviceEditor, LinkEditor } from '../components/networkMap/Editors'
 import { RemoveDeviceDialog } from '../components/networkMap/RemoveDeviceDialog'
+import { CableStatus } from '../components/networkMap/CableStatus'
 import { cardHeight, cardWidth, layoutLink, parallelLanes, type Position } from '../components/networkMap/linkGeometry'
 import {
   buttonClass, deviceKinds, fieldClass, linkState, primaryClass,
@@ -19,7 +20,7 @@ interface Drag extends Position {
 }
 
 const statusColor = { up: '#4ade80', down: '#fb7185', unknown: '#94a3b8' } as const
-const linkLabel = { up: 'Up', down: 'Down', unknown: 'No port event' } as const
+const linkLabel = { up: 'Up', down: 'Down', unknown: 'Awaiting port status' } as const
 const deviceIcons = { isp: Cloud, switch: Network, ont: Unplug, other: Box, edge_router: Router, customer_router: Router }
 
 function deviceState(sample?: Monitoring) {
@@ -29,6 +30,14 @@ function deviceState(sample?: Monitoring) {
 
 function timeLabel(value: string) {
   return new Date(value).toLocaleString()
+}
+
+function hasSamePortBinding(current: MapDevice | undefined, saved: MapDevice | undefined, name: string) {
+  if (!current || !saved || current.kind !== saved.kind || current.profile_id !== saved.profile_id || current.ip !== saved.ip) return false
+  const port = current.ports.find(port => port.name === name)
+  const savedPort = saved.ports.find(port => port.name === name)
+  return !!port && !!savedPort && port.alias === savedPort.alias
+    && current.sender?.source_ip === saved.sender?.source_ip && current.sender?.hostname === saved.sender?.hostname
 }
 
 function DeviceIcon({ node }: { node: MapDevice }) {
@@ -125,7 +134,16 @@ export function NetworkMapView({ isAdmin }: { isAdmin: boolean }) {
       const { version } = await apiFetch<{ version: number }>('/api/network_map', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft),
       })
-      setSnapshot(current => current && { ...current, ...draft, version })
+      setSnapshot(current => {
+        if (!current) return current
+        const oldNodes = new Map(current.nodes.map(node => [node.id, node]))
+        const states = Object.fromEntries(draft.nodes.map(node => [
+          node.id,
+          Object.fromEntries(Object.entries(current.port_states[node.id] ?? {}).filter(([name]) =>
+            hasSamePortBinding(node, oldNodes.get(node.id), name))),
+        ]))
+        return { ...current, ...draft, version, port_states: states }
+      })
       setDraft(null)
     } catch (err) {
       setError((err as Error).message)
@@ -191,9 +209,7 @@ export function NetworkMapView({ isAdmin }: { isAdmin: boolean }) {
   function portState(endpoint: MapLink['a']): PortState | undefined {
     const current = nodeById.get(endpoint.node)
     const saved = snapshot?.nodes.find(node => node.id === endpoint.node)
-    const port = current?.ports.find(port => port.name === endpoint.port)
-    const savedPort = saved?.ports.find(port => port.name === endpoint.port)
-    if (!savedPort || port?.alias !== savedPort.alias || JSON.stringify(current?.sender) !== JSON.stringify(saved?.sender)) return
+    if (!hasSamePortBinding(current, saved, endpoint.port)) return
     return snapshot?.port_states[endpoint.node]?.[endpoint.port]
   }
   const selectedNode = selected?.kind === 'node' ? nodeById.get(selected.id) : undefined
@@ -317,8 +333,7 @@ export function NetworkMapView({ isAdmin }: { isAdmin: boolean }) {
                     const ports = forward ? [link.a.port, link.b.port] : [link.b.port, link.a.port]
                     return (
                       <g key={link.id} opacity={active || highlight(link) ? 1 : 0.22}>
-                        {active && <path d={path} fill="none" stroke="#22d3ee" strokeWidth={9} opacity={0.55} />}
-                        <path d={path} fill="none" stroke={statusColor[state]} strokeWidth={active ? 5 : 3} strokeDasharray={state === 'unknown' ? '5 4' : undefined} />
+                        <CableStatus path={path} state={state} color={statusColor[state]} selected={active} />
                         <path d={path} fill="none" stroke="transparent" strokeWidth={16} role="button" tabIndex={0} aria-pressed={active}
                           aria-label={`${describe(link.a)} ↔ ${describe(link.b)} · ${linkLabel[state]}`}
                           className="cursor-pointer focus-visible:stroke-cyan-400/40 [pointer-events:stroke]"
@@ -407,7 +422,9 @@ export function NetworkMapView({ isAdmin }: { isAdmin: boolean }) {
                 return <div key={endpoint.node} className="text-xs text-slate-300">
                   <div className="font-medium text-slate-100">{describe(endpoint)}</div>
                   {role && <div>{role}</div>}
-                  <div style={{ color: statusColor[state?.state ?? 'unknown'] }}>{state ? `${linkLabel[state.state]} · ${timeLabel(state.received_at)}` : 'No port event'}</div>
+                  <div style={{ color: statusColor[state?.state ?? 'unknown'] }}>{state
+                    ? `${linkLabel[state.state]} · ${state.source === 'uplink' ? 'Uplink poll' : 'Syslog'} · ${timeLabel(state.received_at)}`
+                    : linkLabel.unknown}</div>
                 </div>
               })}
               <div className="space-y-1 text-xs text-slate-300">

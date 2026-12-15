@@ -9,6 +9,17 @@ from collections import Counter
 from noc_config import AUTH_DB, get_db_connection, DatabaseUnavailable, execute_db, query_db
 
 
+UPLINK_FALLBACK_AGE = datetime.timedelta(minutes=30)
+ETHERNET_INTERFACE = re.compile(
+    r'(?P<family>gigabitethernet|ge|xgigabitethernet|xge|tengigabitethernet|te|ethernet|eth)'
+    r'\s*(?P<number>\d+(?:/\d+)*)'
+)
+ETHERNET_FAMILY = {
+    'gigabitethernet': 'ge', 'ge': 'ge', 'xgigabitethernet': 'xge', 'xge': 'xge',
+    'tengigabitethernet': 'xge', 'te': 'xge', 'ethernet': 'eth', 'eth': 'eth',
+}
+
+
 class MapConflict(Exception):
     pass
 
@@ -239,6 +250,59 @@ def _fresh_ping(row, now):
     return 'unknown'
 
 
+def _interface_key(name):
+    name = ' '.join(name.lower().split())
+    match = ETHERNET_INTERFACE.fullmatch(name)
+    if match:
+        return ETHERNET_FAMILY[match['family']], match['number']
+    return '', name
+
+
+def _uplink_fallbacks(pending, now):
+    if not pending:
+        return {}
+    targets = sorted({(profile['ip'], profile['name']) for _, _, profile in pending})
+    rows = query_db(AUTH_DB, """
+        SELECT DISTINCT ON (u.olt_ip, u.olt_name, LOWER(TRIM(u.interface)))
+            u.olt_ip, u.olt_name, u.interface, u.link_status, u.poll_time, u.id
+        FROM unnest(?::text[], ?::text[]) AS target(ip, name)
+        JOIN uplink_stats u ON u.olt_ip=target.ip AND u.olt_name=target.name
+        WHERE u.poll_time >= ? AND u.poll_time <= ? AND u.interface IS NOT NULL
+        ORDER BY u.olt_ip, u.olt_name, LOWER(TRIM(u.interface)), u.poll_time DESC, u.id DESC
+    """, (
+        [ip for ip, _ in targets], [name for _, name in targets],
+        (now - UPLINK_FALLBACK_AGE).isoformat(timespec='seconds'), now.isoformat(timespec='seconds'),
+    ), raise_on_error=True)
+
+    samples = {}
+    for row in rows:
+        interfaces = samples.setdefault((row['olt_ip'], row['olt_name']), {})
+        key = _interface_key(row['interface'])
+        previous = interfaces.get(key)
+        if previous is None or (row['poll_time'], row['id']) > (previous['poll_time'], previous['id']):
+            interfaces[key] = row
+
+    states = {}
+    for node_id, port, profile in pending:
+        interfaces = samples.get((profile['ip'], profile['name']), {})
+        alias = port['alias']
+        name_key = _interface_key(port['name'])
+        keys = {name_key}
+        if alias:
+            keys.add(_interface_key(alias))
+        if re.fullmatch(r'\d+(?:/\d+)+', alias):
+            # A confirmed numeric alias can match a CLI prefix. Never infer GE2 from slot path 0/2.
+            keys.update(key for key in interfaces if key[1] == alias and key[0]
+                        and (not name_key[0] or name_key[0] == key[0]))
+        matches = [interfaces[key] for key in keys if key in interfaces]
+        if len(matches) == 1 and matches[0]['link_status'] in ('up', 'down'):
+            sample = matches[0]
+            states[(node_id, port['name'])] = {
+                'state': sample['link_status'], 'received_at': sample['poll_time'], 'source': 'uplink',
+            }
+    return states
+
+
 def load_map(admin, include_options=False):
     rows = query_db(AUTH_DB, 'SELECT version, topology FROM network_map_config WHERE id=1', raise_on_error=True)
     data = json.loads(rows[0]['topology']) if rows else {'nodes': [], 'links': []}
@@ -253,6 +317,7 @@ def load_map(admin, include_options=False):
             node.update(ip=profile['ip'])
         node['profile_missing'] = node['kind'] == 'olt' and profile is None
 
+    now = datetime.datetime.now()
     ip_counts = Counter(profile['ip'] for profile in profiles)
     targets = [node for node in data['nodes'] if node['ip'] and not node['profile_missing']]
     if targets:
@@ -273,7 +338,6 @@ def load_map(admin, include_options=False):
             [by_id[node['profile_id']]['name'] if node['kind'] == 'olt' and ip_counts[node['ip']] > 1 else None
              for node in targets],
         ), raise_on_error=True)
-        now = datetime.datetime.now()
         for row in summaries:
             row['status'] = _fresh_ping(row, now)
         data['monitoring'] = {row['id']: row for row in summaries}
@@ -293,18 +357,28 @@ def load_map(admin, include_options=False):
         """, raise_on_error=True)
         by_port = {(row['source_ip'], row['hostname'], row['port']): row for row in states}
     data['port_states'] = {}
+    profile_counts = Counter((profile['ip'], profile['name']) for profile in profiles)
+    endpoints = {(endpoint['node'], endpoint['port']) for link in data['links'] for endpoint in (link['a'], link['b'])}
+    pending = []
     for node in data['nodes']:
+        states = {}
         if node['sender'] and not node['profile_missing']:
             sender = node['sender']
-            data['port_states'][node['id']] = {
-                port['name']: {'state': event['state'], 'received_at': event['received_at']}
+            states = {
+                port['name']: {'state': event['state'], 'received_at': event['received_at'], 'source': 'syslog'}
                 for port in node['ports']
                 if (event := by_port.get((sender['source_ip'], sender['hostname'], port['alias'])))
             }
+            data['port_states'][node['id']] = states
+        profile = by_id.get(node['profile_id'])
+        if profile and profile['ip'] and profile['name'] and profile_counts[(profile['ip'], profile['name'])] == 1:
+            pending.extend((node['id'], port, profile) for port in node['ports']
+                           if (node['id'], port['name']) in endpoints and port['name'] not in states)
         if not admin:
             node.pop('sender')
-            for port in node['ports']:
-                port.pop('alias')
+            node['ports'] = [{key: value for key, value in port.items() if key != 'alias'} for port in node['ports']]
+    for (node_id, port), state in _uplink_fallbacks(pending, now).items():
+        data['port_states'].setdefault(node_id, {})[port] = state
     if admin and include_options:
         data['profiles'] = profiles
         data['senders'] = query_db(AUTH_DB, """

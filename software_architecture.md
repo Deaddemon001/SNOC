@@ -175,6 +175,8 @@ The editor builds the Ethernet port inventory from the registered OLT model and 
 
 Topology revisions include a site list that survives device removal. Older revisions infer their site list from device assignments. Removing a map device and its attached cables updates the same revision, while registered OLT profiles remain in the inventory.
 
+For mapped OLT endpoints without a Syslog transition, the map reads up to 30 minutes of saved uplink status from PostgreSQL. It matches the registered OLT and an unambiguous interface name or confirmed port alias. Once present, approved Syslog transitions take precedence for that port.
+
 ---
 
 ## 5. Directory Layout & Storage Hierarchy
