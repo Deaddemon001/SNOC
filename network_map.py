@@ -54,6 +54,19 @@ def _list(value, limit, label):
     return value
 
 
+def _site_inventory(names, nodes):
+    if not isinstance(names, list):
+        raise ValueError('Invalid site list.')
+    sites = {}
+    for name in names:
+        name = _text(name, 'site')
+        sites.setdefault(name.lower(), name)
+    for node in nodes:
+        name = node['site']
+        node['site'] = sites.setdefault(name.lower(), name)
+    return list(sites.values())
+
+
 def validate_map(payload):
     data = _fields(payload, ('version', 'nodes', 'links'), 'map')
     if type(data['version']) is not int or data['version'] < 0:
@@ -66,7 +79,7 @@ def validate_map(payload):
                               'technology', 'pon_count', 'sender', 'ports'), 'device')
         identifier = _text(node['id'], 'device ID', 64)
         if identifier in nodes or node['kind'] not in (
-            'olt', 'switch', 'edge_router', 'customer_router', 'ont', 'isp',
+            'olt', 'switch', 'edge_router', 'customer_router', 'ont', 'isp', 'other',
         ):
             raise ValueError('Duplicate device ID or invalid device type.')
         node['id'] = identifier
@@ -148,7 +161,8 @@ def validate_map(payload):
             vlans.append(vlan)
         link['vlans'] = vlans
         links.append(link)
-    return {'version': data['version'], 'nodes': list(nodes.values()), 'links': links}
+    sites = _site_inventory(payload.get('sites', []), nodes.values())
+    return {'version': data['version'], 'sites': sites, 'nodes': list(nodes.values()), 'links': links}
 
 
 def save_map(payload):
@@ -168,7 +182,11 @@ def save_map(payload):
             if version != (previous[0] if previous else 0):
                 raise MapConflict()
             if previous:
-                existing.update(node['profile_id'] for node in json.loads(previous[1])['nodes'])
+                saved = json.loads(previous[1])
+                existing.update(node['profile_id'] for node in saved['nodes'])
+                if 'sites' not in payload:
+                    sites = _site_inventory(saved.get('sites', []), saved['nodes'])
+                    topology['sites'] = _site_inventory(sites, topology['nodes'])
             if set(profile_ids) - existing:
                 raise ValueError('An OLT profile no longer exists. Choose a registered profile.')
             cur.execute("""
@@ -224,6 +242,7 @@ def _fresh_ping(row, now):
 def load_map(admin, include_options=False):
     rows = query_db(AUTH_DB, 'SELECT version, topology FROM network_map_config WHERE id=1', raise_on_error=True)
     data = json.loads(rows[0]['topology']) if rows else {'nodes': [], 'links': []}
+    data['sites'] = _site_inventory(data.get('sites', []), data['nodes'])
     data['version'] = rows[0]['version'] if rows else 0
     profiles = query_db(AUTH_DB, 'SELECT id, name, ip, olt_model FROM olt_profiles ORDER BY name',
                         raise_on_error=True)

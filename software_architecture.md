@@ -173,6 +173,8 @@ frontend/src/
 
 The editor builds the Ethernet port inventory from the registered OLT model and allows manual additions. Display names and optional roles are saved separately from Syslog aliases. Moving an existing cable to its physical port label updates its endpoint in the same topology revision and preserves the link's VLAN assignments.
 
+Topology revisions include a site list that survives device removal. Older revisions infer their site list from device assignments. Removing a map device and its attached cables updates the same revision, while registered OLT profiles remain in the inventory.
+
 ---
 
 ## 5. Directory Layout & Storage Hierarchy

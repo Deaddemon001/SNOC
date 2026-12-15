@@ -5,6 +5,7 @@ export const deviceKinds = {
   customer_router: 'Customer router',
   ont: 'ONT',
   isp: 'ISP handoff',
+  other: 'Other',
 } as const
 
 export type DeviceKind = keyof typeof deviceKinds
@@ -31,7 +32,7 @@ export interface MapDevice {
 export interface Endpoint { node: string; port: string }
 export interface Vlan { id: number; isp: string; a: Tagging; b: Tagging }
 export interface MapLink { id: string; a: Endpoint; b: Endpoint; vlans: Vlan[] }
-export interface Topology { version: number; nodes: MapDevice[]; links: MapLink[] }
+export interface Topology { version: number; sites: string[]; nodes: MapDevice[]; links: MapLink[] }
 export interface PortState { state: LinkState; received_at: string }
 export interface Monitoring {
   status: string

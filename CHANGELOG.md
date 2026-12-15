@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Added
+- **Network Map equipment and sites**: Added an Other device with editable WAN and LAN ports and a searchable site picker that can create and retain empty sites.
 - **Network Map**: Map GPON and EPON OLTs, switches, routers, ONTs, and ISP handoffs across sites. Connect named ports, record VLAN tagging, highlight an ISP or VLAN, and see management reachability and the latest successful ONT inventory counts. Approved mapped Syslog port events update the corresponding cable without additional OLT polling. Encrypted system backups include the map configuration.
 - **App-Wide Trigger Validation & Live Password Feedback**: Added `POST /api/auth/verify_password` in `api.py` for live administrator password validation on blur in `UsersView.tsx`, live passphrase/password match hints in `UsersView.tsx` and `SettingsModal.tsx`, and clickable trigger validation with inline `StatusMessage` guidance across `UsersView.tsx`, `SettingsModal.tsx`, `OntLookupView.tsx`, `UplinkTrafficView.tsx`, `AlertsView.tsx`, `OltConnectView.tsx`, `TftpBackupsView.tsx`, and `PingMonitorView.tsx`.
 - **Header Notification Unread Badge**: Added live polling and per-user unread tracking to the header notification bell (`AppLayout.tsx`, `NotificationsModal.tsx`), displaying an unread count badge and highlighting newly arrived items when opened.
@@ -16,6 +17,7 @@
 - **OLT Connect Actions Layout**: Organized `Get ONU Info`, `View ONUs`, `Poll Config`, and `Uplink` into an aligned 2x2 action grid with matching icons and separated admin Edit/Delete buttons in `OltConnectView.tsx`.
 
 ### Fixed
+- **Network Map cables and removal**: Parallel cables have separate paths and selection targets. Administrators can remove a connected device and review its affected links before saving the map.
 - **Network Map OLT ports**: Marked the map Beta and populated physical ports from V1600G1 and V1600G1B model layouts. Added editable port roles and Syslog aliases, and preserved links and VLAN assignments when adding ports or reassigning an existing cable.
 - **Partial ONT serial lookup**: Discover distinct full serial and OLT matches before loading the selected ONT's optical history. Filter by OLT and open its configured management URL from Ping Monitor.
 - **Ping Targets Backup & Restore Sync**: Updated `restore_full_backup()` and `resume_ping_targets()` in `api.py` to seed/sync `ping_status` from restored `ping_targets` (`enabled=1`), remove stale `ping_status` rows, and immediately call `resume_ping_targets()` after `backup_restore()` so restored ping targets appear and resume monitoring on new devices. Updated `UsersView.tsx` to list the included tables in the backup panel and download confirmation.

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
-import { Cable, Cloud, GripVertical, Network, Router, Unplug } from 'lucide-react'
+import { Box, Cable, Cloud, GripVertical, Network, Router, Unplug } from 'lucide-react'
 import { apiFetch } from '../api'
 import { usePolling } from '../hooks/usePolling'
 import { DeviceEditor, LinkEditor } from '../components/networkMap/Editors'
+import { RemoveDeviceDialog } from '../components/networkMap/RemoveDeviceDialog'
+import { cardHeight, cardWidth, layoutLink, parallelLanes, type Position } from '../components/networkMap/linkGeometry'
 import {
   buttonClass, deviceKinds, fieldClass, linkState, primaryClass,
   type MapDevice, type MapLink, type MapSnapshot, type Monitoring, type PortState, type Topology,
@@ -10,17 +12,15 @@ import {
 
 type Selection = { kind: 'node' | 'link'; id: string }
 type Editor = { kind: 'node' | 'link'; id?: string; from?: string }
-interface Position { x: number; y: number }
 interface Drag extends Position {
   id: string
   origin: Position
   pointer: Position
 }
 
-const cardWidth = 194
-const cardCenter = 33
 const statusColor = { up: '#4ade80', down: '#fb7185', unknown: '#94a3b8' } as const
 const linkLabel = { up: 'Up', down: 'Down', unknown: 'No port event' } as const
+const deviceIcons = { isp: Cloud, switch: Network, ont: Unplug, other: Box, edge_router: Router, customer_router: Router }
 
 function deviceState(sample?: Monitoring) {
   if (sample?.status === 'online' || sample?.status === 'high_latency') return 'up'
@@ -47,7 +47,7 @@ function DeviceIcon({ node }: { node: MapDevice }) {
       </div>
     )
   }
-  const Icon = node.kind === 'isp' ? Cloud : node.kind === 'switch' ? Network : node.kind === 'ont' ? Unplug : Router
+  const Icon = deviceIcons[node.kind]
   return <Icon aria-hidden="true" className="h-6 w-6 shrink-0" />
 }
 
@@ -81,6 +81,7 @@ export function NetworkMapView({ isAdmin }: { isAdmin: boolean }) {
   const [draft, setDraft] = useState<Topology | null>(null)
   const [selected, setSelected] = useState<Selection | null>(null)
   const [editor, setEditor] = useState<Editor | null>(null)
+  const [removing, setRemoving] = useState<string | null>(null)
   const [drag, setDrag] = useState<Drag | null>(null)
   const [vlanFilter, setVlanFilter] = useState('')
   const [ispFilter, setIspFilter] = useState('')
@@ -139,28 +140,43 @@ export function NetworkMapView({ isAdmin }: { isAdmin: boolean }) {
 
   const nodeById = new Map(topology.nodes.map(node => [node.id, node]))
   const linkById = new Map(topology.links.map(link => [link.id, link]))
-  const sites = new Map<string, MapDevice[]>()
+  const sites = new Map<string, MapDevice[]>(topology.sites.map(site => [site, []]))
   for (const node of topology.nodes) {
     const site = sites.get(node.site)
     if (site) site.push(node)
     else sites.set(node.site, [node])
   }
   const positions = new Map<string, Position>()
-  let canvasHeight = 0
+  const { lanes, padding } = parallelLanes(topology.links)
+  let canvasHeight = padding
   let canvasWidth = 670
   const bands = [...sites].map(([site, nodes]) => {
     const top = canvasHeight
-    const height = Math.max(172, ...nodes.map(node => node.y + 120))
+    const height = nodes.length ? Math.max(172, ...nodes.map(node => node.y + 120)) : 64
     canvasHeight += height + 18
     for (const node of nodes) {
       canvasWidth = Math.max(canvasWidth, node.x + cardWidth + 32)
       positions.set(node.id, {
-        x: drag?.id === node.id ? drag.x : node.x,
+        x: padding + (drag?.id === node.id ? drag.x : node.x),
         y: top + (drag?.id === node.id ? drag.y : node.y),
       })
     }
-    return { site, top, height }
+    return { site, top, height, empty: nodes.length === 0 }
   })
+  canvasWidth += padding * 2
+  canvasHeight += padding
+  const routes = new Map(topology.links.flatMap(link => {
+    const a = positions.get(link.a.node)
+    const b = positions.get(link.b.node)
+    if (!a || !b) return []
+    const lane = lanes.get(link.id)
+    const obstacles = [...positions.entries()].filter(([id]) => id !== link.a.node && id !== link.b.node)
+      .map(([, position]) => position)
+    const route = layoutLink(a, b, lane?.index ?? 0, lane?.extent ?? 0, obstacles)
+    canvasWidth = Math.max(canvasWidth, route.labelX + 92)
+    canvasHeight = Math.max(canvasHeight, route.labelY + 24)
+    return [[link.id, route] as const]
+  }))
   const vlans = topology.links.flatMap(link => link.vlans)
   const vlanIds = [...new Set(vlans.map(vlan => vlan.id))].sort((a, b) => a - b)
   const isps = [...new Set(vlans.map(vlan => vlan.isp).filter(Boolean))].sort()
@@ -182,10 +198,15 @@ export function NetworkMapView({ isAdmin }: { isAdmin: boolean }) {
   }
   const selectedNode = selected?.kind === 'node' ? nodeById.get(selected.id) : undefined
   const selectedLink = selected?.kind === 'link' ? linkById.get(selected.id) : undefined
+  const removalTarget = removing ? nodeById.get(removing) : undefined
+  const removalCables = removalTarget
+    ? topology.links.filter(link => link.a.node === removalTarget.id || link.b.node === removalTarget.id)
+    : []
 
-  function stage(nodes: MapDevice[], links: MapLink[]) {
+  function stage(nodes: MapDevice[], links: MapLink[], siteNames?: string[]) {
     if (!topology) return
-    setDraft({ version: topology.version, nodes, links })
+    const sites = [...new Set([...(siteNames ?? topology.sites), ...nodes.map(node => node.site)])]
+    setDraft({ version: topology.version, sites, nodes, links })
     setError('')
   }
   function applyNode(node: MapDevice, renamedPorts?: Map<string, string>) {
@@ -217,6 +238,10 @@ export function NetworkMapView({ isAdmin }: { isAdmin: boolean }) {
   }
   function describe(endpoint: MapLink['a']) {
     return `${nodeById.get(endpoint.node)?.name ?? 'Device'} · ${endpoint.port}`
+  }
+  function selectCable(id: string) {
+    setSelected({ kind: 'link', id })
+    setEditor(null)
   }
 
   return (
@@ -268,7 +293,7 @@ export function NetworkMapView({ isAdmin }: { isAdmin: boolean }) {
       )}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
         <div className="rounded-2xl border border-slate-800 bg-slate-950/80">
-          {topology.nodes.length === 0 ? (
+          {sites.size === 0 ? (
             <div className="flex min-h-56 items-center justify-center p-4 text-sm text-slate-300">
               {isAdmin ? 'Add a device to start mapping your network.' : 'The network map has no devices yet.'}
             </div>
@@ -279,33 +304,35 @@ export function NetworkMapView({ isAdmin }: { isAdmin: boolean }) {
                   <div key={band.site} className="absolute inset-x-0 rounded-xl border border-slate-800 bg-slate-900/60"
                     style={{ top: band.top, height: band.height }}>
                     <h3 className="px-3 py-2 text-xs font-semibold text-slate-300">{band.site}</h3>
+                    {band.empty && <div className="px-3 text-xs text-slate-500">No devices</div>}
                   </div>
                 ))}
                 <svg aria-label="Physical links" className="pointer-events-none absolute inset-0 overflow-visible" width={canvasWidth} height={canvasHeight}>
                   {topology.links.map(link => {
-                    const a = positions.get(link.a.node)
-                    const b = positions.get(link.b.node)
-                    if (!a || !b) return null
-                    const forward = a.x <= b.x
-                    const ax = a.x + (forward ? cardWidth : 0)
-                    const bx = b.x + (forward ? 0 : cardWidth)
-                    const ay = a.y + cardCenter
-                    const by = b.y + cardCenter
-                    const mx = (ax + bx) / 2
+                    const route = routes.get(link.id)
+                    if (!route) return null
                     const state = linkState(portState(link.a), portState(link.b))
                     const active = selectedLink?.id === link.id
-                    const path = `M ${ax} ${ay} C ${mx} ${ay}, ${mx} ${by}, ${bx} ${by}`
+                    const { path, labelX, labelY, vertical, forward } = route
+                    const ports = forward ? [link.a.port, link.b.port] : [link.b.port, link.a.port]
                     return (
-                      <g key={link.id} opacity={highlight(link) ? 1 : 0.22}>
+                      <g key={link.id} opacity={active || highlight(link) ? 1 : 0.22}>
+                        {active && <path d={path} fill="none" stroke="#22d3ee" strokeWidth={9} opacity={0.55} />}
                         <path d={path} fill="none" stroke={statusColor[state]} strokeWidth={active ? 5 : 3} strokeDasharray={state === 'unknown' ? '5 4' : undefined} />
-                        <path d={path} fill="none" stroke="transparent" strokeWidth={16} className="cursor-pointer [pointer-events:stroke]"
-                          onClick={() => { setSelected({ kind: 'link', id: link.id }); setEditor(null) }}>
+                        <path d={path} fill="none" stroke="transparent" strokeWidth={16} role="button" tabIndex={0} aria-pressed={active}
+                          aria-label={`${describe(link.a)} ↔ ${describe(link.b)} · ${linkLabel[state]}`}
+                          className="cursor-pointer focus-visible:stroke-cyan-400/40 [pointer-events:stroke]"
+                          onClick={() => selectCable(link.id)} onKeyDown={event => {
+                            if (event.key !== 'Enter' && event.key !== ' ') return
+                            event.preventDefault()
+                            selectCable(link.id)
+                          }}>
                           <title>{describe(link.a)} ↔ {describe(link.b)} · {linkLabel[state]}</title>
                         </path>
-                        {Math.abs(ax - bx) > 70 && <text x={mx} y={(ay + by) / 2 - 8} textAnchor="middle"
+                        <text x={labelX} y={labelY} textAnchor={vertical ? 'start' : 'middle'}
                           className="fill-slate-300 text-[10px] [paint-order:stroke] [stroke-width:4] stroke-slate-950">
-                          {link.a.port} ↔ {link.b.port}
-                        </text>}
+                          {ports.join(' ↔ ')}
+                        </text>
                       </g>
                     )
                   })}
@@ -317,7 +344,7 @@ export function NetworkMapView({ isAdmin }: { isAdmin: boolean }) {
                   const active = selectedNode?.id === node.id
                   return (
                     <div key={node.id} className="group absolute z-10 flex rounded-xl border bg-slate-950 shadow-lg hover:z-20 focus-within:z-20"
-                      style={{ width: cardWidth, left: position.x, top: position.y, borderColor: active ? '#22d3ee' : statusColor[state] }}>
+                      style={{ width: cardWidth, minHeight: cardHeight, left: position.x, top: position.y, borderColor: active ? '#22d3ee' : statusColor[state] }}>
                       <button type="button" aria-pressed={active} className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-3 text-left"
                         onClick={() => { setSelected({ kind: 'node', id: node.id }); setEditor(null) }}>
                         <span style={{ color: statusColor[state] }}><DeviceIcon node={node} /></span>
@@ -366,6 +393,7 @@ export function NetworkMapView({ isAdmin }: { isAdmin: boolean }) {
           {editor?.kind === 'node' && isAdmin ? (
             <DeviceEditor key={editor.id ?? 'new'} device={editor.id ? nodeById.get(editor.id) : undefined}
               nodes={topology.nodes} links={topology.links} profiles={snapshot.profiles ?? []} senders={snapshot.senders ?? []}
+              sites={[...sites.keys()]} onCreateSite={site => stage(topology.nodes, topology.links, [...sites.keys(), site])}
               onApply={applyNode} onCancel={() => setEditor(null)} />
           ) : editor?.kind === 'link' && isAdmin ? (
             <LinkEditor key={editor.id ?? editor.from ?? 'new'} link={editor.id ? linkById.get(editor.id) : undefined}
@@ -404,8 +432,8 @@ export function NetworkMapView({ isAdmin }: { isAdmin: boolean }) {
               {isAdmin && <div className="flex flex-wrap gap-2">
                 <button className={buttonClass} disabled={saving} onClick={() => setEditor({ kind: 'node', id: selectedNode.id })}>Edit device</button>
                 <button className={buttonClass} disabled={saving || topology.nodes.length < 2} onClick={() => setEditor({ kind: 'link', from: selectedNode.id })}>Connect</button>
-                <button className={buttonClass} disabled={saving || topology.links.some(link => link.a.node === selectedNode.id || link.b.node === selectedNode.id)}
-                  onClick={() => { stage(topology.nodes.filter(node => node.id !== selectedNode.id), topology.links); setSelected(null) }}>Remove device</button>
+                <button className={`${buttonClass} border-rose-500/30 !text-rose-300`} disabled={saving}
+                  onClick={() => setRemoving(selectedNode.id)}>Remove device</button>
               </div>}
               <div>
                 <h4 className="mb-1 text-xs font-semibold text-slate-200">Ports</h4>
@@ -439,6 +467,17 @@ export function NetworkMapView({ isAdmin }: { isAdmin: boolean }) {
           )}
         </aside>
       </div>
+      {isAdmin && removalTarget && (
+        <RemoveDeviceDialog device={removalTarget.name}
+          cables={removalCables.map(link => ({ id: link.id, label: `${describe(link.a)} ↔ ${describe(link.b)}` }))}
+          onCancel={() => setRemoving(null)}
+          onConfirm={() => {
+            const removed = new Set(removalCables.map(link => link.id))
+            stage(topology.nodes.filter(node => node.id !== removalTarget.id), topology.links.filter(link => !removed.has(link.id)))
+            setSelected(null)
+            setRemoving(null)
+          }} />
+      )}
     </section>
   )
 }

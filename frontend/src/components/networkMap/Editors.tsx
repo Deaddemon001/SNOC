@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { SitePicker } from './SitePicker'
 import {
   buttonClass, deviceKinds, fieldClass, gePorts, mapId, oltLayout, ponPorts, primaryClass, senderKey,
   type DeviceKind, type Endpoint, type MapDevice, type MapLink, type Port, type Profile, type Sender, type Tagging,
@@ -11,6 +12,7 @@ const defaultPorts: Record<DeviceKind, Port[]> = {
   customer_router: [{ name: 'WAN' }, { name: 'LAN' }],
   ont: [{ name: 'PON' }, { name: 'LAN1' }],
   isp: [{ name: 'Handoff' }],
+  other: [{ name: 'WAN' }, { name: 'LAN' }],
 }
 
 const fieldLabel = 'block space-y-1 text-xs font-medium text-slate-300'
@@ -26,14 +28,16 @@ interface DeviceEditorProps {
   links: MapLink[]
   profiles: Profile[]
   senders: Sender[]
+  sites: string[]
+  onCreateSite: (site: string) => void
   onApply: (device: MapDevice, renamedPorts: Map<string, string>) => void
   onCancel: () => void
 }
 
-export function DeviceEditor({ device, nodes, links, profiles, senders, onApply, onCancel }: DeviceEditorProps) {
+export function DeviceEditor({ device, nodes, links, profiles, senders, sites, onCreateSite, onApply, onCancel }: DeviceEditorProps) {
   const [kind, setKind] = useState<DeviceKind>(device?.kind ?? 'olt')
   const [name, setName] = useState(device?.name ?? '')
-  const [site, setSite] = useState(device?.site ?? 'Main site')
+  const [site, setSite] = useState(device?.site ?? sites[0] ?? 'Main site')
   const [ip, setIp] = useState(device?.ip ?? '')
   const [profileId, setProfileId] = useState(device?.profile_id ?? 0)
   const [technology, setTechnology] = useState(device?.technology || 'GPON')
@@ -170,10 +174,7 @@ export function DeviceEditor({ device, nodes, links, profiles, senders, onApply,
       <label className={fieldLabel}>Map label
         <input required maxLength={100} className={fieldClass} value={name} onChange={event => setName(event.target.value)} />
       </label>
-      <label className={fieldLabel}>Site
-        <input required maxLength={100} list="network-map-sites" className={fieldClass} value={site} onChange={event => setSite(event.target.value)} />
-        <datalist id="network-map-sites">{[...new Set(nodes.map(node => node.site))].map(value => <option key={value} value={value} />)}</datalist>
-      </label>
+      <SitePicker sites={sites} value={site} onSelect={setSite} onCreate={onCreateSite} />
       {kind !== 'olt' && (
         <label className={fieldLabel}>Management IP (optional)
           <input maxLength={100} className={fieldClass} value={ip} onChange={event => setIp(event.target.value)} />
