@@ -87,7 +87,7 @@ Smart NOC is built around one main dashboard and several background services:
 
 - Login-protected dashboard with session timeout control
 - Admin and read-only user roles
-- Admin accounts retain unconditional access to all 11 product tabs
+- Admin accounts retain unconditional access to all product tabs
 - Per-user visible tab permissions for non-admin viewers
 - Global tab enable/disable controls from Settings
 - Signed-in users can change their password in **Settings → Change Password**.
@@ -105,6 +105,7 @@ Smart NOC is built around one main dashboard and several background services:
 - Log viewer for local service logs with tail, search, and automatic 50 MB per-file size capping (`logs/*.log` retain the newest 25 MB on trim)
 - ONT lookup by GPON serial number, subscriber phone/PPPoE username, or OLT VLAN ID (`POST /api/onu/pppoe_lookup`, `POST /api/onu/vlan_lookup`) with full serial display, optical distance formatting (m/km), and Rx power curves
 - ONT Lookup keeps the 10 most recent distinct searches per signed-in account in the current browser profile. Select a recent search to run it again, or use **Clear history** to remove the saved searches.
+- Partial serial searches list the full serial and OLT for each match. Use **Filter by OLT** and select an ONT to see its optical history or run a live query. **Open OLT** uses the website URL saved on the matching Ping Monitor target and opens it in a new tab in the same browser window.
 - **Database-First PPPoE / Subscriber ONT Search** accepts `{ppoe_username}` or a numeric service number. It queries PostgreSQL `onu_configs` with optical telemetry.
 - **Real-time Live ONT status interrogation**: Query live hardware directly from the ONT Lookup tab via `POST /api/onu/live_status` for real-time link status, optical Rx/Tx power, distance, uptime, and firmware
 - **ONT Search via OLT VLAN**: Select an OLT profile and query OLT MAC address table by VLAN ID (`show mac address-table vlan <vlan>`) to correlate learned MACs on GPON ports with ONU inventory, optical levels, and display the Learned MAC in results. Supports standard 2-char MAC formats, VSOL 4-char MAC formats (`14a7:2b41:38fb`), and bare GPON port correlation.
@@ -127,6 +128,16 @@ Smart NOC is built around one main dashboard and several background services:
 - ONU inventory history, optical Rx/Tx dBm diagnostics, distance (meters), and state breakdown (Online, Offline, Dying Gasp)
 - Interface uplink bandwidth statistics collection and charting
 - Historical ONT lookup by serial number with CSV export capabilities
+
+### Network Map (Beta)
+
+- As an administrator, open **Network Map → Add device** and select a registered OLT. The V1600G1 layout supplies PON1–PON8 and GE1–GE16. The V1600G1B layout supplies PON1–PON8 and GE1–GE8. For other equipment, select the PON count if applicable and add the Ethernet ports individually. The physical port list is independent of the OLT's uplink polling list.
+- For an existing OLT, open **Edit device → Apply model layout** to add missing ports. Existing links and VLAN assignments are retained. If an old interface label is already linked, use **Reassign cable to a physical GE port** to select the correct jack. Review the port roles and Syslog aliases, select **Apply device**, then **Save map**.
+- You can also add switches, edge or customer routers, ONTs, and ISP handoffs. Drag devices within their sites and use **Save map** to publish changes.
+- Use **Add link** to connect one named port on each device. Add VLAN IDs with their ISP labels and mark each endpoint tagged or untagged. Select a VLAN or ISP to highlight its recorded links.
+- For link monitoring, select the device's approved Syslog sender and set its port aliases to match the actual `Uplink-port` messages. For example, set GE2's **Syslog alias** to `0/2` if that port produces `Uplink-port 0/2 Down`. A down event marks that cable red. An up event clears the down condition for that endpoint. A port with no mapped event is shown as unknown.
+- OLT cards show Ping Monitor reachability and the total, online, and offline ONT counts from the last successful inventory poll. The map reads existing data and does not initiate OLT polling. A VLAN highlight shows the documented path and tagging, while the link color shows physical port state.
+- Map configuration is included in the encrypted system backup. To grant a viewer access, enable **Network Map** in global UI settings and in the viewer's tab permissions. Only administrators can edit the map.
 
 ### Alerts
 

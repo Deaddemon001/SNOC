@@ -53,6 +53,7 @@ def _decrypt_field(ciphertext: str) -> str:
 
 import noc_config as _cfg
 from noc_config import DatabaseUnavailable, query_db, execute_db, get_db_connection
+from network_map import MapConflict, init_map_schema, load_map, save_map
 
 APP_VERSION = _cfg.APP_VERSION
 
@@ -118,8 +119,8 @@ BACKUP_DIR = _cfg.BACKUP_DIR
 LOGS_DIR   = os.path.join(BASE_DIR, "logs")
 
 DEFAULT_VISIBLE_TABS = ['dashboard', 'syslog', 'snmp', 'tftp', 'ping', 'alerts', 'olt', 'uplink', 'ont']
-ALL_VISIBLE_TABS = ['dashboard', 'syslog', 'snmp', 'tftp', 'ping', 'alerts', 'olt', 'uplink', 'logs', 'ont', 'users']
-GLOBAL_SETTINGS_TABS = ['dashboard', 'syslog', 'snmp', 'tftp', 'ping', 'alerts', 'olt', 'uplink', 'ont']
+ALL_VISIBLE_TABS = ['dashboard', 'syslog', 'snmp', 'tftp', 'ping', 'alerts', 'olt', 'uplink', 'logs', 'ont', 'network_map', 'users']
+GLOBAL_SETTINGS_TABS = ['dashboard', 'syslog', 'snmp', 'tftp', 'ping', 'alerts', 'olt', 'uplink', 'ont', 'network_map']
 
 # Ensure all tables exist
 try:
@@ -522,6 +523,8 @@ def ensure_dbs():
 
 ensure_dbs()
 
+init_map_schema()
+
 FULL_BACKUP_TABLES = [
     'users',
     'noc_settings',
@@ -535,6 +538,7 @@ FULL_BACKUP_TABLES = [
     'olt_profiles',
     'olt_poll_jobs',
     'discord_config',
+    'network_map_config',
 ]
 
 # Fields that contain sensitive credentials and must be encrypted in backup files.
@@ -2323,10 +2327,41 @@ def onu_history():
     sn = request.args.get('serial_no')
     if not sn:
         return jsonify({'error': 'serial_no required'}), 400
+    if request.args.get('exact') == '1':
+        ip = request.args.get('olt_ip', '')
+        name = request.args.get('olt_name', '')
+        return jsonify(query_db(OLT_DB, """
+            SELECT * FROM onu_data
+            WHERE LOWER(serial_no)=LOWER(?)
+              AND COALESCE(olt_ip, '')=?
+              AND COALESCE(olt_name, '')=?
+            ORDER BY poll_time DESC NULLS LAST, id DESC LIMIT 100
+        """, (sn, ip, name), raise_on_error=True))
     # Return last 100 snapshots for this ONU (case-insensitive partial match)
     sn_like = f"%{sn}%"
     return jsonify(query_db(OLT_DB,
         "SELECT * FROM onu_data WHERE serial_no ILIKE ? ORDER BY poll_time DESC LIMIT 100", (sn_like,)))
+
+@app.route('/api/onu/serial_matches')
+@login_required
+def onu_serial_matches():
+    serial = request.args.get('serial_no', '').strip()
+    if not serial or len(serial) > 128:
+        return jsonify({'error': 'Enter a serial or serial fragment up to 128 characters.'}), 400
+    # Group before limiting so a frequently polled ONT cannot crowd out another OLT.
+    matches = query_db(OLT_DB, """
+        WITH matches AS (
+            SELECT DISTINCT ON (LOWER(serial_no), COALESCE(olt_ip, ''), COALESCE(olt_name, ''))
+                id, serial_no, olt_ip, olt_name, pon_port, onu_id, rx_power, poll_time
+            FROM onu_data WHERE STRPOS(LOWER(serial_no), LOWER(?)) > 0
+            ORDER BY LOWER(serial_no), COALESCE(olt_ip, ''), COALESCE(olt_name, ''),
+                poll_time DESC NULLS LAST, id DESC
+        )
+        SELECT matches.*, p.website
+        FROM matches LEFT JOIN ping_targets p ON p.ip=matches.olt_ip
+        ORDER BY (LOWER(serial_no)=LOWER(?)) DESC, poll_time DESC NULLS LAST, id DESC LIMIT 201
+    """, (serial, serial), raise_on_error=True)
+    return jsonify({'matches': matches[:200], 'truncated': len(matches) > 200})
 
 @app.route('/api/onu/live_status', methods=['POST'])
 @login_required
@@ -2352,12 +2387,17 @@ def onu_live_status():
     if not pon_port or not onu_id:
         return jsonify({'error': 'pon_port and onu_id are required'}), 400
 
-    # Resolve OLT profile: prefer match by name, fall back to IP
+    # A selected serial match is scoped to its OLT, even when profiles share a name.
+    strict_olt = d.get('strict_olt') is True
     profile_rows = []
-    if olt_name:
+    if olt_name and (not strict_olt or not olt_ip):
         profile_rows = query_db(OLT_DB, "SELECT * FROM olt_profiles WHERE name=?", (olt_name,))
     if not profile_rows and olt_ip:
         profile_rows = query_db(OLT_DB, "SELECT * FROM olt_profiles WHERE ip=?", (olt_ip,))
+        if strict_olt and len(profile_rows) > 1 and olt_name:
+            profile_rows = [row for row in profile_rows if row['name'] == olt_name]
+    if strict_olt and len(profile_rows) > 1:
+        return jsonify({'error': 'More than one OLT profile matches this ONT.'}), 409
 
     if not profile_rows:
         return jsonify({'error': f'OLT profile not found for name="{olt_name}" ip="{olt_ip}"'}), 404
@@ -3454,6 +3494,26 @@ def tftp_delete(file_id):
 
 
 # ── OLT MANAGEMENT ROUTES ─────────────────────────────────────────────────────
+@app.route('/api/network_map', methods=['GET', 'PUT'])
+@login_required
+def network_map():
+    admin = session.get('role') == 'admin'
+    if request.method == 'PUT':
+        if not admin:
+            return jsonify({'error': 'Admin only'}), 403
+        if request.content_length and request.content_length > 1024 * 1024:
+            return jsonify({'error': 'Map is too large'}), 413
+        try:
+            return jsonify({'version': save_map(request.get_json(silent=True))})
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
+        except MapConflict:
+            return jsonify({'error': 'The map changed in another session. Reload before editing.'}), 409
+    if not admin and 'network_map' not in _get_current_user_payload()['effective_visible_tabs']:
+        return jsonify({'error': 'Network Map access is disabled'}), 403
+    return jsonify(load_map(admin, include_options=request.args.get('options') == '1'))
+
+
 @app.route('/api/olt/profiles', methods=['GET'])
 @login_required
 def get_olt_profiles():

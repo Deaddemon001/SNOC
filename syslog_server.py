@@ -6,6 +6,7 @@ Change SYSLOG_PORT in noc_config.py to use a custom port
 import socket, datetime, threading, re, time, sys
 import noc_config as cfg
 from noc_config import execute_db, query_db
+from network_map import init_map_schema, record_port_state
 
 DB_PATH     = cfg.SYSLOG_DB
 SYSLOG_PORT = cfg.SYSLOG_PORT
@@ -67,7 +68,10 @@ def detect_event(msg):
             return tag
     return 'GENERAL'
 
-UPLINK_PATTERN = re.compile(r'Uplink-port\s+([\d/]+)\s+(Up|Down)', re.IGNORECASE)
+UPLINK_PATTERN = re.compile(
+    r'\buplink[- ]port\s+([a-z0-9][a-z0-9/_.:-]{0,39})\s+(?:is\s+)?(up|down)\b',
+    re.IGNORECASE,
+)
 LOGIN_PATTERN  = re.compile(r'User\s+(\S+)\s+logged\s+(in|out)\s+from\s+([\d.]+)(?:\s+on\s+(\S+))?', re.IGNORECASE)
 FAIL_PATTERN   = re.compile(r'User\s+(\S+)\s+login\s+failed\s+from\s+([\d.]+)', re.IGNORECASE)
 
@@ -121,6 +125,7 @@ def parse_syslog(data, source_ip):
 
 # ── DATABASE ──────────────────────────────────────────────────────────────────
 def init_db(cur):
+    init_map_schema(cur)
     pk = "SERIAL"
     
     # Ensure tables exist
@@ -231,6 +236,9 @@ def write_task(cur, task):
             return
         cur.execute("""UPDATE syslog_devices SET last_seen=GREATEST(last_seen,%s), status='receiving'
             WHERE olt_hostname=%s AND source_ip=%s""", (p['timestamp'], p['olt_hostname'], p['source_ip']))
+        port, state = extract_uplink(p['message'])
+        if port:
+            record_port_state(cur, p['source_ip'], p['olt_hostname'], port.lower(), state.lower(), p['timestamp'])
         cur.execute("""SELECT to_jsonb(r) FROM alert_rules r
             WHERE enabled=1 AND COALESCE(NULLIF(source_type,''),'syslog')='syslog'""")
         matching_rules = [rule for (rule,) in cur.fetchall()

@@ -9,6 +9,7 @@ import {
   Server,
   TrendingUp,
   Search,
+  Network,
   Terminal,
   Users,
   Settings as SettingsIcon,
@@ -46,6 +47,7 @@ const TAB_ICONS: Record<string, React.ReactNode> = {
   olt: <Server className="w-4 h-4" />,
   uplink: <TrendingUp className="w-4 h-4" />,
   ont: <Search className="w-4 h-4" />,
+  network_map: <Network className="w-4 h-4" />,
   logs: <Terminal className="w-4 h-4" />,
   users: <Users className="w-4 h-4" />
 }
@@ -202,6 +204,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ currentTab, onSelectTab, c
                     className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs text-amber-400">
                     {pendingSyslog}<span className="sr-only"> pending senders</span>
                   </span>
+                ) : tab.id === 'network_map' ? (
+                  <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] text-amber-400">Beta</span>
                 ) : isActive && <div className="w-1.5 h-1.5 rounded-full bg-cyan-400 shadow-glow-cyan" />}
               </button>
             )

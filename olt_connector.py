@@ -129,6 +129,7 @@ def init_olt_db():
     # Add indexes
     execute_db(OLT_DB, "CREATE INDEX IF NOT EXISTS idx_onu_data_poll ON onu_data (poll_time DESC)")
     execute_db(OLT_DB, "CREATE INDEX IF NOT EXISTS idx_onu_data_olt ON onu_data (olt_ip)")
+    execute_db(OLT_DB, "CREATE INDEX IF NOT EXISTS idx_olt_session_success_ip ON olt_poll_sessions (olt_ip, poll_time DESC, id DESC) WHERE status='ok'")
     execute_db(OLT_DB, "CREATE INDEX IF NOT EXISTS idx_uplink_stats_poll ON uplink_stats (poll_time DESC)")
 
     print(f"OLT DB (postgres) ready.")

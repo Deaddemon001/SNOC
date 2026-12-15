@@ -162,6 +162,7 @@ def copy_files():
         merged_config = merge_install_config(release_config, installed_config)
     files = [
         "api.py",
+        "network_map.py",
         "trap_receiver.py",
         "syslog_server.py",
         "vsol_mib.py",

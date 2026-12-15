@@ -179,7 +179,7 @@ export const UsersView: React.FC = () => {
       document.body.removeChild(link)
       setTimeout(() => URL.revokeObjectURL(url), 10000)
       setBakMsg({
-        text: 'Encrypted backup downloaded (includes users, settings, alert rules, ping targets, TFTP config, and OLT profiles/jobs).',
+        text: 'Encrypted backup downloaded, including Network Map configuration.',
         ok: true
       })
       setBackupCredentials({ currentPassword: '', passphrase: '' })
@@ -391,7 +391,7 @@ export const UsersView: React.FC = () => {
             System Encrypted Backup &amp; Disaster Recovery
           </h3>
           <p className="text-xs font-mono text-slate-400">
-            Includes users, settings, alert rules, ping targets, TFTP config, and OLT profiles/jobs. Enter your administrator password and a separate backup passphrase.
+            Includes users, settings, alert rules, ping targets, TFTP config, OLT profiles/jobs, and Network Map configuration. Enter your administrator password and a separate backup passphrase.
           </p>
 
           <div className="grid gap-3 sm:grid-cols-2">

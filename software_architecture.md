@@ -155,16 +155,23 @@ frontend/src/
    - Password hashing via **PBKDF2-HMAC-SHA256** with 200,000 iterations and unique 16-byte random cryptographic salts.
    - Flask session cookies use HttpOnly and SameSite=Lax. An HTTPS public origin enables the Secure flag. The configured session lifetime is 10, 30, or 60 minutes, and a password or role change invalidates prior account sessions.
 2. **Role Separation**:
-   - `admin`: Full unrestricted access to all 11 tabs, system power controls (Restart/Shutdown), port configuration, retention parameters, user provisioning, and OLT configuration write operations.
+   - `admin`: Full access to all tabs, system power controls (Restart/Shutdown), port configuration, retention parameters, user provisioning, OLT profile management, and Network Map editing.
    - `viewer`: The dashboard uses configured visible tabs. Administrative operations such as Syslog approval, backup, restore, and power controls enforce the admin role on the API.
 3. **Network Daemon Protection**:
-   - The Syslog collector checks the source IP and reported hostname before storing a log or evaluating alerts. It keeps bounded pending sender metadata for administrators to review and leaves existing OLT profiles and scheduler records alone.
+   - The Syslog collector checks the source IP and reported hostname before storing a log, evaluating alerts, or recording a mapped port transition. Mapped link state is independent of alert-rule matches and raw Syslog retention.
+
    - TFTP Path Traversal Prevention: Strips malicious relative path syntax (`../`) to guarantee uploads are confined strictly to the `/backups/` directory.
 4. **Transport Layer Security & Self-Healing**:
    - Automatic TLS/SSL certificate resolver supporting HTTPS on configurable ports (default `5443`). Self-healing certificate regeneration via `gen_cert.py` if corruption or mismatch is detected.
    - Optional proxy mode serves the Flask application over a loopback Waitress listener, with TLS terminated by a same-host reverse proxy.
 5. **Disaster Recovery & Encrypted Backups**:
    - Configuration export and restore require an administrator to re-enter their password (with live `/api/auth/verify_password` feedback) and a separate 12+ character passphrase. New exports encrypt the entire archive with AES-256-GCM. On restore, `ping_status` is synchronized with restored `ping_targets` and `resume_ping_targets()` restarts monitoring immediately; legacy archives remain accepted and tables absent from the archive are preserved.
+
+### Network Map
+
+`GET /api/network_map` serves topology and monitoring data from PostgreSQL. `PUT /api/network_map` validates an administrator's edits and checks the saved revision before replacing the topology. The backup includes the `network_map_config` topology, while `network_map_port_state` stores observed transitions keyed by approved sender and reported port alias. The map reads management reachability from Ping Monitor and counts from the latest successful OLT inventory session. It does not schedule device requests.
+
+The editor builds the Ethernet port inventory from the registered OLT model and allows manual additions. Display names and optional roles are saved separately from Syslog aliases. Moving an existing cable to its physical port label updates its endpoint in the same topology revision and preserves the link's VLAN assignments.
 
 ---
 

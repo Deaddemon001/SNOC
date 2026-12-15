@@ -11,6 +11,7 @@ import { AlertsView } from './views/AlertsView'
 import { OltConnectView } from './views/OltConnectView'
 import { UplinkTrafficView } from './views/UplinkTrafficView'
 import { OntLookupView } from './views/OntLookupView'
+import { NetworkMapView } from './views/NetworkMapView'
 import { LogsView } from './views/LogsView'
 import { UsersView } from './views/UsersView'
 import { RestartModal } from './components/layout/RestartModal'
@@ -80,6 +81,8 @@ export const App: React.FC = () => {
         return <UplinkTrafficView />
       case 'ont':
         return <OntLookupView key={username} username={username} />
+      case 'network_map':
+        return <NetworkMapView isAdmin={isAdmin} />
       case 'logs':
         return <LogsView />
       case 'users':
