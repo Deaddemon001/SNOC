@@ -6,8 +6,9 @@ All scripts read from this file - restart Smart NOC after any change.
 import os
 import queue
 import threading
+import time
 
-APP_VERSION = "0.6.2"
+APP_VERSION = "0.6.3"
 
 try:
     import psycopg2
@@ -255,6 +256,11 @@ SNMP_PORT = 162
 SYSLOG_PORT = 5141
 TFTP_PORT = 69
 COLLECTOR_BIND_HOST = os.getenv("SMARTNOC_COLLECTOR_BIND_HOST", "0.0.0.0")
+CONTAINER_MODE = os.getenv("SMARTNOC_CONTAINER_MODE") == "1"
+SERVICE_STATE_DIR = os.path.join(DATA_DIR, "service-state")
+if CONTAINER_MODE:
+    SNMP_PORT = 1162
+    TFTP_PORT = 1069
 
 # Smart NOC now runs only on PostgreSQL.
 DB_TYPE = "postgres"
@@ -288,6 +294,21 @@ LOG_TRIM_TARGET_BYTES = 25 * 1024 * 1024
 
 _LOG_LOCKS_GUARD = threading.Lock()
 _LOG_LOCKS = {}
+
+
+def collector_heartbeat(service, label):
+    interval = 10 if CONTAINER_MODE else 300
+    while True:
+        if CONTAINER_MODE:
+            try:
+                os.makedirs(SERVICE_STATE_DIR, exist_ok=True)
+                with open(os.path.join(SERVICE_STATE_DIR, service), "w", encoding="ascii"):
+                    pass
+            except OSError as exc:
+                print(f"[HEARTBEAT] Unable to record {label}: {exc}")
+        else:
+            print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [HEARTBEAT] {label} is running healthy.")
+        time.sleep(interval)
 
 
 def _get_log_lock(log_path):

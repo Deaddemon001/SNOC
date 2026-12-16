@@ -345,7 +345,7 @@ export const HealthDashboardView: React.FC<HealthDashboardViewProps> = ({ onOpen
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap shrink-0">
-            {isAdmin && (
+            {isAdmin && data && !data.managed_by_compose && (
               <>
                 <button
                   onClick={() => onOpenRestart('all')}
@@ -582,7 +582,9 @@ export const HealthDashboardView: React.FC<HealthDashboardViewProps> = ({ onOpen
                   <td className="py-3 px-4 text-slate-400">{s.last_heartbeat_ago || '-'}</td>
                   {isAdmin && (
                     <td className="py-3 px-4 text-center">
-                      {s.key === 'postgres' ? (
+                      {data?.managed_by_compose ? (
+                        <span className="text-[10px] text-slate-400">Docker Compose</span>
+                      ) : s.key === 'postgres' ? (
                         <span className="text-[10px] text-slate-500">System DB</span>
                       ) : (
                         <button

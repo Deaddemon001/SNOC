@@ -1,9 +1,9 @@
 @echo off
-title Smart NOC v0.6.2 - Installer
+title Smart NOC v0.6.3 - Installer
 color 0B
 echo.
 echo  =======================================================
-echo   Smart NOC v0.6.2 - Installation
+echo   Smart NOC v0.6.3 - Installation
 echo  =======================================================
 echo.
 

@@ -411,8 +411,10 @@ def init_auth_db():
     rows = query_db(AUTH_DB, "SELECT COUNT(*) as count FROM users")
     if rows and rows[0]['count'] == 0:
         initial_password = os.getenv('SMARTNOC_INITIAL_ADMIN_PASSWORD', '')
-        if (_cfg.PUBLIC_ORIGIN or initial_password) and not 12 <= len(initial_password) <= 1024:
+        if (_cfg.CONTAINER_MODE or _cfg.PUBLIC_ORIGIN or initial_password) and not 12 <= len(initial_password) <= 1024:
             print("Set SMARTNOC_INITIAL_ADMIN_PASSWORD to a unique password of 12 to 1024 characters before first launch.")
+            if _cfg.CONTAINER_MODE:
+                raise SystemExit(1)
             return
         hashed, salt = hash_password(initial_password or 'admin123')
         created = execute_db(AUTH_DB,
@@ -1349,10 +1351,13 @@ def api_port_settings():
         'tftp_port': int(getattr(_cfg, 'TFTP_PORT', 69)),
     }
     if request.method == 'GET':
-        return jsonify(port_map)
+        return jsonify(port_map, managed_by_compose=_cfg.CONTAINER_MODE)
 
     if session.get('role') != 'admin':
         return jsonify({'error': 'Admin only'}), 403
+
+    if _cfg.CONTAINER_MODE:
+        return jsonify({'error': 'Change published ports in the Compose configuration.'}), 409
 
     data = request.json or {}
     updates = {}
@@ -1729,6 +1734,11 @@ def _shutdown_all_app():
 def health_check():
     return jsonify({'status': 'ok', 'version': APP_VERSION, 'timestamp': datetime.datetime.now().isoformat()})
 
+@app.route('/api/ready')
+def readiness_check():
+    ready = _cfg.database_ready()
+    return jsonify({'ready': ready}), 200 if ready else 503
+
 @app.route('/api/system/metrics_history')
 @login_required
 def api_metrics_history():
@@ -1740,6 +1750,14 @@ def api_health_detailed():
     latest_sample = _collect_system_metrics()
     proc_info = _find_script_processes()
     heartbeats = _get_service_heartbeats()
+    if _cfg.CONTAINER_MODE:
+        for service in ('snmp', 'syslog', 'tftp'):
+            try:
+                checked_at = os.path.getmtime(os.path.join(_cfg.SERVICE_STATE_DIR, service))
+            except OSError:
+                continue
+            proc_info[service]['running'] = time.time() - checked_at <= 35
+            heartbeats[service] = datetime.datetime.fromtimestamp(checked_at).isoformat()
     
     # Check DB Connection
     db_conn = get_db_connection()
@@ -1782,7 +1800,8 @@ def api_health_detailed():
             'key': 'api',
             'name': 'API and Dashboard Server',
             'script': 'api.py',
-            'port': f"HTTP {current_ports['api_port']} / HTTPS {current_ports['https_port']}",
+            'port': f"HTTP {current_ports['api_port']}" if _cfg.CONTAINER_MODE else
+                    f"HTTP {current_ports['api_port']} / HTTPS {current_ports['https_port']}",
             'protocol': 'TCP',
             'running': proc_info['api']['running'],
             'pid': proc_info['api']['pid'],
@@ -1879,7 +1898,11 @@ def api_health_detailed():
         needs_restart = True
         restart_target = "all"
         
-    stopped_svcs = [s['name'] for s in services if s['key'] != 'postgres' and not s['running']]
+    stopped_svcs = [
+        s['name'] for s in services
+        if s['key'] != 'postgres' and not s['running']
+        and (not _cfg.CONTAINER_MODE or s['key'] == 'api' or s['last_heartbeat'])
+    ]
     if stopped_svcs:
         issues.append(f"{', '.join(stopped_svcs)} {'is' if len(stopped_svcs) == 1 else 'are'} currently stopped.")
         if not needs_restart:
@@ -1903,7 +1926,8 @@ def api_health_detailed():
         advisories.append(f"Continuous 24/7 uptime active ({uptime_days} days). System is operating normally.")
         
     if not issues:
-        verdict = "All SimpleNOC background services, collectors, and PostgreSQL database are running optimally. No restart required."
+        verdict = ("The dashboard, PostgreSQL, and active collectors are healthy." if _cfg.CONTAINER_MODE
+                   else "All SimpleNOC background services, collectors, and PostgreSQL database are running optimally. No restart required.")
         overall_health = "optimal"
     else:
         verdict = " | ".join(issues)
@@ -1921,7 +1945,7 @@ def api_health_detailed():
         'headline': headline,
         'overall_health': overall_health,
         'overall_status': overall_health,
-        'needs_restart': needs_restart,
+        'needs_restart': needs_restart and not _cfg.CONTAINER_MODE,
         'restart_target': restart_target or 'all',
         'verdict': verdict,
         'issues': issues,
@@ -1967,6 +1991,7 @@ def api_health_detailed():
         
     return jsonify({
         'version': APP_VERSION,
+        'managed_by_compose': _cfg.CONTAINER_MODE,
         'uptime_sec': uptime_sec,
         'uptime': {
             'seconds': uptime_sec,
@@ -2061,6 +2086,8 @@ def api_health_detailed():
 def api_system_restart():
     if session.get('role') != 'admin':
         return jsonify({'error': 'Admin only'}), 403
+    if _cfg.CONTAINER_MODE:
+        return jsonify({'error': 'Restart services with Docker Compose.'}), 409
     d = request.json or {}
     target = (d.get('target') or 'all').strip().lower()
     
@@ -2086,6 +2113,8 @@ def api_system_restart():
 def api_system_shutdown():
     if session.get('role') != 'admin':
         return jsonify({'error': 'Admin only'}), 403
+    if _cfg.CONTAINER_MODE:
+        return jsonify({'error': 'Stop services with Docker Compose.'}), 409
     _shutdown_all_app()
     return jsonify({
         'success': True,
@@ -2097,6 +2126,8 @@ def api_system_shutdown():
 def api_system_service_action():
     if session.get('role') != 'admin':
         return jsonify({'error': 'Admin only'}), 403
+    if _cfg.CONTAINER_MODE:
+        return jsonify({'error': 'Manage services with Docker Compose.'}), 409
     d = request.json or {}
     action = (d.get('action') or '').strip().lower()
     service = (d.get('service') or '').strip().lower()
@@ -3408,6 +3439,8 @@ def tftp_stats():
 @login_required
 def get_tftp_config():
     rows = query_db(TFTP_DB, "SELECT * FROM tftp_config WHERE id=1")
+    if rows and _cfg.CONTAINER_MODE:
+        rows[0]['backup_dir'] = BACKUP_DIR
     return jsonify(rows[0] if rows else {})
 
 
@@ -3417,7 +3450,7 @@ def save_tftp_config():
     if session.get('role') != 'admin':
         return jsonify({'error': 'Admin only'}), 403
     d = request.json or {}
-    backup_dir = d.get('backup_dir', '').strip()
+    backup_dir = BACKUP_DIR if _cfg.CONTAINER_MODE else d.get('backup_dir', '').strip()
     if not backup_dir:
         return jsonify({'error': 'backup_dir required'}), 400
     try:
@@ -3430,6 +3463,12 @@ def save_tftp_config():
 
 
 def _resolve_tftp_file_path(row):
+    if _cfg.CONTAINER_MODE:
+        stored_name = str(row.get('stored_name') or '').strip()
+        path = os.path.realpath(os.path.join(BACKUP_DIR, stored_name))
+        root = os.path.realpath(BACKUP_DIR)
+        return path if os.path.dirname(path) == root and os.path.isfile(path) else None
+
     raw_path = (row.get('file_path') or '').strip()
     if raw_path and os.path.isfile(raw_path):
         return raw_path
@@ -4023,6 +4062,20 @@ if __name__ == '__main__':
 
     http_port  = _cfg.API_PORT
     https_port = HTTPS_PORT
+
+    if _cfg.CONTAINER_MODE:
+        from urllib.parse import urlsplit
+        from waitress import serve
+
+        origin = urlsplit(_cfg.PUBLIC_ORIGIN)
+        if _cfg.PUBLIC_ORIGIN and (
+            origin.scheme not in ('http', 'https') or not origin.hostname
+            or origin.username is not None or origin.path or origin.query or origin.fragment
+        ):
+            sys.exit('SMARTNOC_PUBLIC_ORIGIN must be an HTTP or HTTPS origin.')
+        serve(app, host=_cfg.WEB_BIND_HOST, port=http_port, threads=8,
+              max_request_body_size=20 * 1024 * 1024, url_scheme=origin.scheme or 'http')
+        sys.exit(0)
 
     if _cfg.PROXY_MODE:
         from urllib.parse import urlsplit

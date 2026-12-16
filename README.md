@@ -1,8 +1,38 @@
-# Smart NOC v0.6.2
+# Smart NOC v0.6.3
 
-Smart NOC is a Windows-first network operations application for ISP and OLT environments. It combines a web dashboard, PostgreSQL-backed monitoring data, trap/syslog/TFTP collectors, OLT polling, ping monitoring, alerts, user management, and operational tools in one package.
+Smart NOC is a network monitoring application for home networks, small ISPs, and OLT environments. It combines a web dashboard, PostgreSQL-backed monitoring, Ping Monitor, Network Map, OLT polling, and optional Syslog, SNMP trap, and TFTP collectors. Run it on Windows or deploy the Linux x86-64 Docker Compose preview.
 
-This repository contains the full desktop/server application used by SNOC v0.6.2.
+This repository contains the full desktop/server application used by SNOC v0.6.3.
+
+## Linux Docker Compose preview
+
+Use Docker Engine with the Compose plugin on an x86-64 Linux host. Start from a checkout or a GitHub release archive that includes `compose.yaml` and `docker/init-db.sh`.
+
+1. Copy `.env.example` to `.env` and set three independent passwords. The first Smart NOC admin password must contain at least 12 characters.
+2. Choose an image. When the GHCR package is available, Compose uses the published version by default. To build this checkout locally, run `docker build --platform linux/amd64 -t snoc:0.6.3 .` and set `SNOC_IMAGE=snoc:0.6.3` in `.env`.
+3. Run `docker compose up -d --wait`. Open `http://localhost:8080` on the host and sign in as `admin`. Add an IP in **Ping Monitor**, or add devices and links in **Network Map**.
+
+For LAN access, set `SNOC_WEB_BIND_IP` to the host LAN IP and `SMARTNOC_PUBLIC_ORIGIN` to the exact address used by your browser, including the port if applicable. For HTTPS, put a reverse proxy in front of the loopback dashboard port and set the public origin to the proxy's HTTPS URL. An HTTPS origin enables secure session cookies and allows encrypted backups through the proxy.
+
+### Collectors and OLTs
+
+Set `SNOC_COLLECTOR_BIND_IP` to the host's management-LAN IP and run `docker compose --profile collectors up -d --wait`. Point devices at that IP with the applicable UDP port.
+
+| Collector | Default host UDP port |
+| --- | ---: |
+| Syslog | 5141 |
+| SNMP traps | 162 |
+| TFTP upload | 69 |
+
+Approve new Syslog senders in SNOC. Configure OLT polling under **OLT Connect** using addresses the container can reach. Restrict collector access to trusted device networks, especially TFTP, which has no authentication.
+
+Use `docker compose --profile collectors ps` and `docker compose --profile collectors logs -f` to inspect the stack. Docker Compose manages service lifecycle and published ports. Named volumes retain PostgreSQL data, received TFTP files, and application logs when containers are recreated.
+
+### Migration and release validation
+
+- Use an encrypted SNOC settings export for configuration migration. For historical samples and events, migrate PostgreSQL using `pg_dump` and `pg_restore` into the SNOC database with ownership assigned to the `snoc` role. Copy archived files into the backup volume using their stored filenames. Verify both on a staging stack before moving production devices.
+- On an x86-64 Linux host, build `snoc:smoke` and run `sh docker/smoke.sh` to validate a disposable stack. It covers the dashboard, database, Ping Monitor, Syslog, SNMP trap intake, TFTP transfer, and data persistence after recreation.
+- Push a matching version tag such as `v0.6.3` to run the GitHub Actions release workflow. The publish job uploads the tested image as `ghcr.io/deaddemon001/snoc:0.6.3` only after the Linux smoke job succeeds. Package visibility is configured in GitHub Packages.
 
 ## What the App Does
 
@@ -161,7 +191,7 @@ Smart NOC is built around one main dashboard and several background services:
 - Session timeout control
 - HTTPS support with generated certificate files
 
-## Current v0.6.2 Highlights
+## Current v0.6.3 Highlights
 
 This version includes:
 
@@ -218,11 +248,12 @@ Typical runtime flow:
 
 - Windows 10 / 11
 - Windows Server deployments
+- Linux x86-64 with Docker Compose
 - PostgreSQL 12+
 - Python 3.10+
 - Node.js 18+ (for frontend development)
 
-Administrator rights are typically required for installation and for binding to privileged ports like `69/udp` and `162/udp`.
+The Windows installer and direct bindings to privileged ports such as `69/udp` and `162/udp` typically require administrator rights. Docker maps these host ports to unprivileged ports inside the collectors.
 
 ## Default Services and Ports
 
@@ -240,7 +271,7 @@ The dashboard can update listener ports from Settings, and a restart is required
 
 ## Database
 
-Smart NOC v0.6.2 is purely PostgreSQL-based.
+Smart NOC v0.6.3 is purely PostgreSQL-based.
 
 Default app DB values:
 
@@ -334,7 +365,7 @@ Smart NOC/
 
 ## Known Scope of This Release
 
-This release is focused on Windows-based operations with a local launcher and PostgreSQL backend. It is best suited for small NOC environments, OLT monitoring, backup intake, and internal operations teams.
+The Windows launcher and Linux Compose deployment provide the same PostgreSQL-backed dashboard for home-network monitoring, small NOCs, OLT monitoring, and device backup intake.
 
 ## Upcoming Updates
 
@@ -345,13 +376,12 @@ Planned next-step items:
 
 ## Notes for GitHub
 
-- Some installer/runtime scripts are Windows-specific by design.
-- The dashboard is a single-file HTML/JS UI rather than a separate frontend framework project.
-- The project currently favors operational simplicity over deep service separation.
+- The Windows installer and launcher use the batch and desktop entry points below.
+- The Docker build compiles the React dashboard from `frontend/` and packages it with the Flask API.
 
 ## License / Project Status
 
-This repository currently reflects an active in-house operational application build, versioned as Smart NOC v0.6.2.
+This repository currently reflects an active in-house operational application build, versioned as Smart NOC v0.6.3.
 
 - `START_NOC.bat` starts SNMP, syslog, and API in background console windows
 - `STOP_NOC.bat` stops the console-window processes

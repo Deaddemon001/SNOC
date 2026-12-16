@@ -1,12 +1,14 @@
 # Smart NOC — Software Architecture Document
-**Application Version:** `v0.6.2`\
-**Target Environment:** Windows 10 / 11 / Windows Server (24x7 Headless / Desktop Operation)  
+**Application Version:** `v0.6.3`\
+**Target Environment:** Windows desktop/server and Docker Compose on Linux x86-64\
 **Database Engine:** PostgreSQL 12+  
 **Primary Stack:** Python 3.10+ / Flask / React 19 / TypeScript / Tailwind CSS / Chart.js 4  
 
 ---
 
 ## 1. Executive Summary & System Overview
+
+On Linux, Compose starts PostgreSQL, a single Waitress dashboard/API process with the existing background schedulers, and optional Syslog, SNMP trap, and TFTP containers. The containers share a collector heartbeat volume. PostgreSQL data, backups, and dashboard logs use persistent volumes. The dashboard's HTTP listener can sit behind a host HTTPS proxy, with the exact browser origin configured in `SMARTNOC_PUBLIC_ORIGIN`.
 
 **Smart NOC** is a modular, high-availability Network Operations Center (NOC) monitoring and management platform specifically engineered for Internet Service Providers (ISPs), fiber networks, and Optical Line Terminal (OLT) deployments.
 

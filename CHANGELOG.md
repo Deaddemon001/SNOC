@@ -4,7 +4,10 @@
 
 ## [Unreleased]
 
+## v0.6.3 - Linux Docker Preview and Network Map Beta
+
 ### Added
+- **Linux x86-64 deployment**: Added a Docker Compose stack with the dashboard, PostgreSQL, and optional Syslog, SNMP trap, and TFTP collectors. The GitHub Actions release job publishes the tested image to GHCR.
 - **Network Map cable status**: Up links show animated green dots and down links show a red ×. Recent stored uplink readings supply initial status for mapped OLT ports without a Syslog event. The map sends no additional OLT polls.
 - **Network Map equipment and sites**: Added an Other device with editable WAN and LAN ports and a searchable site picker that can create and retain empty sites.
 - **Network Map**: Map GPON and EPON OLTs, switches, routers, ONTs, and ISP handoffs across sites. Connect named ports, record VLAN tagging, highlight an ISP or VLAN, and see management reachability and the latest successful ONT inventory counts. Approved mapped Syslog port events update the corresponding cable without additional OLT polling. Encrypted system backups include the map configuration.

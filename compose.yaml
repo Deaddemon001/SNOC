@@ -1,0 +1,91 @@
+x-snoc: &snoc
+  image: ${SNOC_IMAGE:-ghcr.io/deaddemon001/snoc:0.6.3}
+  init: true
+  restart: unless-stopped
+  depends_on:
+    db:
+      condition: service_healthy
+  environment: &snoc-env
+    SMARTNOC_PGHOST: db
+    SMARTNOC_PGUSER: snoc
+    SMARTNOC_PGDBNAME: snoc
+    SMARTNOC_PGPASSWORD: ${SNOC_DB_PASSWORD:?Set SNOC_DB_PASSWORD in .env}
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  volumes:
+    - service-state:/app/data/service-state
+  logging:
+    driver: local
+
+x-collector: &collector
+  <<: *snoc
+  profiles: [collectors]
+  depends_on:
+    web:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: snoc
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      SNOC_DB_PASSWORD: ${SNOC_DB_PASSWORD:?Set SNOC_DB_PASSWORD in .env}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./docker/init-db.sh:/docker-entrypoint-initdb.d/10-snoc.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=\"$$SNOC_DB_PASSWORD\" psql -h 127.0.0.1 -U snoc -d snoc -tAc 'SELECT 1'"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    logging:
+      driver: local
+
+  web:
+    <<: *snoc
+    environment:
+      <<: *snoc-env
+      SMARTNOC_INITIAL_ADMIN_PASSWORD: ${SMARTNOC_INITIAL_ADMIN_PASSWORD:?Set SMARTNOC_INITIAL_ADMIN_PASSWORD in .env}
+      SMARTNOC_PUBLIC_ORIGIN: ${SMARTNOC_PUBLIC_ORIGIN:-http://localhost:8080}
+    ports:
+      - "${SNOC_WEB_BIND_IP:-127.0.0.1}:${SNOC_WEB_PORT:-8080}:5000"
+    sysctls:
+      net.ipv4.ping_group_range: "10001 10001"
+    volumes:
+      - service-state:/app/data/service-state
+      - backups:/app/backups
+      - logs:/app/logs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/ready', timeout=4).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  syslog:
+    <<: *collector
+    command: ["python", "syslog_server.py"]
+    ports:
+      - "${SNOC_COLLECTOR_BIND_IP:-127.0.0.1}:${SNOC_SYSLOG_PORT:-5141}:5141/udp"
+
+  snmp:
+    <<: *collector
+    command: ["python", "trap_receiver.py"]
+    ports:
+      - "${SNOC_COLLECTOR_BIND_IP:-127.0.0.1}:${SNOC_SNMP_PORT:-162}:1162/udp"
+
+  tftp:
+    <<: *collector
+    command: ["python", "tftp_server.py"]
+    ports:
+      - "${SNOC_COLLECTOR_BIND_IP:-127.0.0.1}:${SNOC_TFTP_PORT:-69}:1069/udp"
+    volumes:
+      - service-state:/app/data/service-state
+      - backups:/app/backups
+
+volumes:
+  postgres:
+  backups:
+  logs:
+  service-state:

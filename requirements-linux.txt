@@ -1,0 +1,8 @@
+Flask>=3.1,<4
+Flask-Cors>=6,<7
+cryptography>=44,<50
+paramiko>=3.5,<5
+psutil>=6,<8
+psycopg2-binary>=2.9,<3
+pysnmp>=7.1,<8
+waitress>=3.0.2,<4

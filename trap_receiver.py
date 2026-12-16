@@ -89,16 +89,6 @@ def offline_checker():
         threading.Event().wait(30)
         writer.enqueue(('offline',))
 
-def heartbeat_worker(service_name):
-    """Log a heartbeat message every 5 minutes."""
-    while True:
-        try:
-            now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            print(f"[{now}] [HEARTBEAT] {service_name} is running healthy.")
-        except Exception:
-            pass
-        time.sleep(300)
-
 # ── TRAP HANDLER ──────────────────────────────────────────────────────────────
 def trap_callback(snmpEngine, stateReference, contextEngineId, contextName, varBinds, cbCtx):
     _, addr = snmpEngine.message_dispatcher.get_transport_info(stateReference)
@@ -131,7 +121,6 @@ def trap_callback(snmpEngine, stateReference, contextEngineId, contextName, varB
 def start():
     threading.Thread(target=db_writer,      daemon=True).start()
     threading.Thread(target=offline_checker, daemon=True).start()
-    threading.Thread(target=heartbeat_worker, args=("SNMP Trap Receiver",), daemon=True).start()
 
     snmpEngine = engine.SnmpEngine()
     snmp_config.add_transport(snmpEngine, udp.DOMAIN_NAME,
@@ -141,6 +130,7 @@ def start():
     snmp_config.add_vacm_user(snmpEngine, 2, 'my-area', 'noAuthNoPriv', (1,3,6), (1,3,6))
     ntfrcv.NotificationReceiver(snmpEngine, trap_callback)
     snmpEngine.transport_dispatcher.job_started(1)
+    threading.Thread(target=cfg.collector_heartbeat, args=("snmp", "SNMP Trap Receiver"), daemon=True).start()
 
     print(f"SNMP Trap Receiver listening on UDP port {SNMP_PORT}...")
     try:

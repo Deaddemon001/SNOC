@@ -33,6 +33,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onOpenRes
 
   const [retention, setRetention] = useState<Record<string, number>>({})
   const [ports, setPorts] = useState<Record<string, number>>({})
+  const [managedByCompose, setManagedByCompose] = useState(false)
   const [selectedTabs, setSelectedTabs] = useState<string[]>([])
   const [sessionTimeout, setSessionTimeout] = useState<number>(30)
 
@@ -86,7 +87,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onOpenRes
       } catch (_) {}
       try {
         const p = await apiFetch('/api/settings/ports')
-        if (p) setPorts(p)
+        if (p) {
+          setPorts(p)
+          setManagedByCompose(p.managed_by_compose === true)
+        }
       } catch (_) {}
       try {
         const u = await apiFetch('/api/settings/ui')
@@ -259,6 +263,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onOpenRes
                       type="number"
                       min={1}
                       max={65535}
+                      readOnly={managedByCompose}
                       value={ports[p.id] ?? ''}
                       onChange={e => setPorts({ ...ports, [p.id]: parseInt(e.target.value) || 0 })}
                       className="w-20 px-2 py-1 text-right text-xs font-mono bg-slate-900 border border-slate-700 rounded text-cyan-300 focus:outline-none focus:border-cyan-400"
@@ -267,12 +272,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onOpenRes
                 ))}
               </div>
               <StatusMessage msg={portMsg.text} ok={portMsg.ok} />
-              <button
+              {managedByCompose ? <p className="text-xs text-slate-400">Published ports and service controls are managed through Docker Compose.</p> : <button
                 onClick={savePorts}
                 className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/20 transition-all flex items-center gap-1.5"
               >
                 <Save className="w-3.5 h-3.5" /> Save Ports
-              </button>
+              </button>}
             </section>
           )}
 
@@ -335,7 +340,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onOpenRes
           </section>
 
           {/* Power Controls */}
-          {isAdmin && (
+          {isAdmin && !managedByCompose && (
             <section className="space-y-3 pb-6 border-b border-slate-800">
               <div className="flex items-center gap-2 text-rose-400 font-bold text-xs uppercase tracking-wider">
                 <Power className="w-4 h-4" />
