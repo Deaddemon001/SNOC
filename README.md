@@ -1,520 +1,188 @@
-# Smart NOC v0.6.1
+<div align="center">
 
-Smart NOC is a Windows-first network operations application for ISP and OLT environments. It combines a web dashboard, PostgreSQL-backed monitoring data, trap/syslog/TFTP collectors, OLT polling, ping monitoring, alerts, user management, and operational tools in one package.
+# Smart NOC
 
-This repository contains the full desktop/server application used by SNOC v0.6.1
+![Status](https://img.shields.io/badge/Status-Active-brightgreen)
+![Version](https://img.shields.io/badge/Version-0.6.3-0891b2)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-12%2B-4169E1?logo=postgresql&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-yellow)
 
-## What the App Does
+[![Star on GitHub](https://img.shields.io/github/stars/Deaddemon001/SNOC?style=social)](https://github.com/Deaddemon001/SNOC)
 
-Smart NOC is built around one main dashboard and several background services:
+**Self-Hosted ISP & FTTH Network Operations Center Platform** — **Smartgem Technologies**.
 
-- A Flask-based HTTPS dashboard and API
-- SNMP trap collection
-- Syslog ingestion and device/event tracking
-- TFTP backup intake
-- Ping monitoring with online/offline state tracking
-- Alerting through email, Telegram, and Discord
-- OLT profile management and ONU/uplink polling
-- User login, role-based access, and tab-level permissions
+A unified, PostgreSQL-backed monitoring and operations platform for ISPs and OLT deployments. Combines real-time **OLT/ONT optical telemetry**, **SNMP traps**, **Syslog ingestion**, **TFTP config backups**, **ICMP/TCP ping monitoring**, **multi-channel alerting** (Discord, Telegram, Email), and **in-app lifecycle management** in a single dark/light studio web dashboard.
 
-## Major Modules
+</div>
 
-- `frontend/`
-  Modern Single-Page Application (SPA) built with React 19, TypeScript, Tailwind CSS 3.4, Lucide icons, and Watermelon UI design system ([ui.watermelon.sh](https://ui.watermelon.sh)). Features dark studio glassmorphism, responsive sidebar layout, and Chart.js 4 telemetry graphs.
+---
 
-- `api.py`
-  Main Flask server, authentication, settings APIs, ping engine, dashboard endpoints, backup/restore, OLT APIs, retention helpers, and static bundle delivery (`frontend/dist/`).
+## Screenshots
 
-- `alert_engine.py`
-  Alert rule storage, matching, email sending, Telegram sending, Discord webhooks, template rendering, and alert logging.
+![Smart NOC Dashboard](docs/screenshots/dashboard.png)
 
-- `launcher.pyw`
-  Windows launcher GUI that starts all runtime services together.
+| OLT Connect & Poll Sessions | View ONUs Inspector |
+|---|---|
+| ![OLT Connect](docs/screenshots/olt-connect.png) | ![View ONUs](docs/screenshots/view-onus.png) |
 
-- `trap_receiver.py`
-  SNMP trap receiver (UDP 162) and trap/event ingestion.
+| ONT Lookup | Uplink Traffic |
+|---|---|
+| ![ONT Lookup](docs/screenshots/ont-lookup.png) | ![Uplink Traffic](docs/screenshots/uplink-traffic.png) |
 
-- `syslog_server.py`
-  Syslog receiver (UDP 5141) and syslog device/event processing.
+---
 
-- `tftp_server.py`
-  TFTP receive server (UDP 69) used for OLT backup/config uploads.
+## Key Features
 
-- `olt_connector.py`
-  OLT connection logic, SSH/Telnet polling, ONU parsing, uplink collection, and OLT database initialization.
+- **Modern React 19 + Watermelon UI Dashboard** — 11 operational modules with Dark & Light themes, responsive sidebar, Chart.js 4 telemetry graphs, unread notification badge, and app-wide inline validation feedback.
+- **System Health & 24x7 Power Controls** — Live CPU, RAM (3-way MB split), Storage (5-way MB split), Network throughput (Kbps), background daemon matrix, diagnostic verdict banner, and admin-gated restart/shutdown controls.
+- **OLT & ONU Operations** — SSH/Telnet profiles with auto-failover (VSOL `V1600G1` / `V1600G1B`), live ONU inventory & optical Rx/Tx dBm polling, **sortable & per-column filterable ONU modal** with historical poll date/time pickers and CSV export, **running-config polling** (`onu_configs`), **automated background scheduler** (5–1440 min), and accurate **Poll Sessions History** error reporting.
+- **ONT Lookup** — Database-first search by **PPPoE username / landline number**, **GPON serial number**, or **OLT VLAN ID** (supports standard 2-char and VSOL 4-char MAC correlation), plus on-demand **Live ONT Status** interrogation (`POST /api/onu/live_status`) and per-user recent search history.
+- **Uplink Traffic Telemetry** — Multi-interface throughput curves (Mbps/Gbps/Kbps), Peak/Low rate metrics, and on-demand live uplink polling.
+- **Syslog Ingestion & Sender Access Control** — UDP `5141` collector storing rule-matched events, live device status (`Receiving` / `Standby` / `Offline`), administrator **Pending Syslog Senders** approval inbox, and batch size rotation (200 MB → 100 MB).
+- **SNMP Traps & TFTP Backups** — UDP `162` trap receiver with enterprise OID translation (`vsol_mib.py`) and UDP `69` TFTP backup server with NAT MAC mapping, compact truncated file table with sticky **DL / Del** actions, and fallback path resolution.
+- **Ping Monitor** — ICMP checks every 10s (5s timeout) with TCP fallback (`80/443/22/8080`), 1-check recovery from flap lockout, latency history charts, and `Label (ip)` alert formatting.
+- **Multi-Channel Alerting** — Direct dispatch to **Discord** (color-coded embeds), **Telegram** (HTML status dots), and **SMTP Email** (multipart HTML), with word-boundary regex UP/DOWN/WARNING detection.
+- **Security, RBAC & Encrypted Backups** — PBKDF2-HMAC-SHA256 hashing (200k iterations), HttpOnly/SameSite=Lax sessions, admin vs. read-only roles, per-user tab permissions, live admin password verification (`/api/auth/verify_password`), and **AES-256-GCM** encrypted backup/restore (includes users, settings, alert rules, ping targets with automatic `ping_status` sync, TFTP config, and OLT profiles/jobs).
+- **Bounded Runtime Logs** — Live log viewer with tail/search and automatic **50 MB per-file cap** (retaining the newest 25 MB on a clean newline boundary).
 
-- `noc_config.py`
-  Central configuration for ports, paths, PostgreSQL, SSL, and retention defaults.
+---
 
-- `setup.py`
-  Installer/uninstaller flow for Windows deployment.
+## Supported Stack & Default Ports
 
-- `setup_postgres.bat`
-  PostgreSQL bootstrap helper.
+| Component | Default Port / Detail |
+| :--- | :--- |
+| **Dashboard / REST API (HTTP)** | `5000/tcp` |
+| **Dashboard / REST API (HTTPS)** | `5443/tcp` |
+| **SNMP Trap Receiver** | `162/udp` |
+| **Syslog Server** | `5141/udp` |
+| **TFTP Backup Server** | `69/udp` |
+| **Database** | PostgreSQL 12+ (`5432/tcp`) |
+| **Frontend Dev Server** | `3000/tcp` (Vite proxy) |
 
-- `init_postgres.sql`
-  Database/user initialization SQL for PostgreSQL.
+**Stack:** Python 3.10+ / Flask · React 19 / TypeScript / Tailwind CSS 3.4 / Chart.js 4 · PostgreSQL 12+ · Paramiko · PySNMP · Cryptography · Docker.
 
-## Core Features
+---
 
-### Modern Watermelon UI & System Health Dashboard
+## Quick Start
 
-- **Watermelon UI Studio Aesthetics**: Dark studio surface (`#030712` / `slate-950`), translucent cards with subtle borders (`#1e293b` / `slate-800`), glassmorphism backdrop blur, and glowing neon accents.
-- **Diagnostic Health Engine**: Automated diagnostic banner evaluating database connectivity, process liveness, port changes, and 24/7 uptime milestones with 1-click remediation.
-- **Precision Megabyte & Kbps Telemetry**:
-  - **5-Way Storage Distribution Doughnut**: PostgreSQL Database, TFTP Backups, Data directory, Logs, and Free Disk Space in exact Megabytes (MB).
-  - **3-Way Memory Allocation Doughnut**: Smart NOC App RSS, Other Processes, and Free System Memory in exact Megabytes (MB).
-  - **Network Throughput Rate**: Measured and visualized in Kilobits per second (Kbps) across charts and KPI cards.
-- **Background Services Matrix**: Real-time status badges, PIDs, memory usage, CPU load, uptime, heartbeats, and per-service restart triggers for API, SNMP, Syslog, TFTP, and PostgreSQL.
+### Option 1 — Docker Compose
 
-### 24x7 Power Controls & Application Lifecycle
+```bash
+cp .env.example .env      # configure PostgreSQL password and initial admin password
+docker compose up -d --build
+# open https://localhost:5443 (or your configured HTTP/HTTPS port)
+```
 
-- In-app **Restart Smart NOC** and **Shutdown Smart NOC** from Dashboard and Settings
-- Individual background daemon restarts (SNMP, Syslog, TFTP, API)
-- 6-second auto-reconnection countdown with health polling during restarts
-- Admin-gated lifecycle management without requiring host terminal access
+### Option 2 — Windows Menu Flow
 
-### Syslog Device Access Control & Live Monitoring
-
-- **Real-Time Status Engine**: Live device status calculation (<60s Receiving, 1–5m Standby, >5m Offline).
-- **Access Authorization**: Devices default to pending; admin controls to **Accept**, **Deny**, **Delete**, and inline **Rename** devices.
-- Filter dropdown dynamically filters only authorized devices to prevent log flooding.
-
-### Access & User Management
-
-- Login-protected dashboard with session timeout control
-- Admin and read-only user roles
-- Admin accounts retain unconditional access to all 11 product tabs
-- Per-user visible tab permissions for non-admin viewers
-- Global tab enable/disable controls from Settings
-- Password change flow
-- Encrypted backup and restore of operational configuration (AES-256-GCM)
-
-### Monitoring and Collection
-
-- SNMP trap receiver (UDP 162)
-- Syslog receiver with event summaries (UDP 5141)
-- Ping monitor with online/offline/high-latency view and latency history curves
-  - **Reachability detection**: Hosts are checked via ICMP ping every 10s with a 5s timeout. If ICMP times out or is blocked, the monitor falls back to probing common TCP ports (80/443/22/8080) so that reachable services are not falsely reported offline when ICMP is deprioritized/blocked. A single successful check is enough to recover a host from `offline` (preventing flap-dampening lockout on flaky links).
-  - **Alert labels**: Offline/unreachable alerts include the target's label alongside its IP (`Label (ip)`) across Email, Telegram, and Discord, falling back to the bare IP when no label is set.
-- TFTP backup receiver with MAC mapping for NAT gateways
-- Log viewer for local service logs with tail and search
-- ONT lookup by GPON serial number, subscriber phone/PPPoE username, or OLT VLAN ID (`POST /api/onu/pppoe_lookup`, `POST /api/onu/vlan_lookup`) with full serial display, optical distance formatting (m/km), and Rx power curves
-- **Database-First PPPoE / Subscriber ONT Search**: Search ONTs by PPPoE username (e.g. `pe4290290469_sid@ftth.bsnl.in`) or numeric subscriber phone number (e.g. `4290290469`). Evaluated entirely against PostgreSQL `onu_configs` joined with optical telemetry — zero CLI overhead during search.
-- **Real-time Live ONT status interrogation**: Query live hardware directly from the ONT Lookup tab via `POST /api/onu/live_status` for real-time link status, optical Rx/Tx power, distance, uptime, and firmware
-- **ONT Search via OLT VLAN**: Select an OLT profile and query OLT MAC address table by VLAN ID (`show mac address-table vlan <vlan>`) to correlate learned MACs on GPON ports with ONU inventory, optical levels, and display the Learned MAC in results. Supports standard 2-char MAC formats, VSOL 4-char MAC formats (`14a7:2b41:38fb`), and bare GPON port correlation.
-
-
-### OLT and ONU Operations
-
-- OLT connection profiles with SSH and Telnet auto-failover
-- Live interactive ONU inventory polling with real-time stage progress and animated spinners
-- **Running-Configuration Polling (PPPoE / Landline / VLAN)**: On-demand "Poll Config" button in Registered OLTs and automated background collection (`poll_type: config`, defaulting to daily) pulls `show running-config onu <N>` across all PON ports and stores extracted credentials, WAN VLANs, descriptions, and profiles to PostgreSQL `onu_configs`.
-- **Targeted Real-Time ONU Diagnostic Inspector (ONT Lookup)**:
-  - Query specific ONUs on demand directly through OLT CLI (`POST /api/onu/live_status` via `fetch_single_onu_live`) without initiating full OLT discovery or bulk inventory polling.
-  - Returns real-time link state (Online, Offline, Dying Gasp), optical Rx/Tx power (dBm), fiber distance, device uptime, and firmware version.
-  - Interactive "Get Live Status" action with instant status badge indicator, animated loading indicator, and inline enrichment of the latest historical lookup record.
-- **Enhanced ONU Modal & Historical Poll Snapshot Inspector (View ONUs)**: Summary statistics cards (Total ONUs, Online ONUs count & %, Offline ONUs, Dying Gasp, Avg/Min Rx Power, Max Fiber Span), Poll Date and Poll Time dropdown selectors to view any historical poll snapshot (`/api/olt/poll_dates` & `/api/olt/poll_times`), dynamic PON Port filter dropdown, Status filter, and 1-click CSV snapshot export.
-- **Uplink Traffic Interface Telemetry & Bandwidth Curve Visualizer**: Real-time and historical throughput charting (Mbps / Gbps / Kbps) with multi-interface line/dash rendering for all configured ports, live Peak & Low bandwidth rate metrics banner, and on-demand "Poll Uplink Now" live triggers.
-- **High-Resilience API Polling Client**: 180s (3-minute) timeout management with signal chaining for long-running SSH/Telnet polling operations and targeted live ONT diagnostics, eliminating premature abort errors.
-- Automatic background polling scheduler (`olt_job_scheduler` daemon) supporting configurable recurring intervals (5 to 1440 min) and one-time execution for ONU list, uplink traffic, and running-config collection
-- Multi-threaded hardware polling with per-job fault isolation
-- ONU inventory history, optical Rx/Tx dBm diagnostics, distance (meters), and state breakdown (Online, Offline, Dying Gasp)
-- Interface uplink bandwidth statistics collection and charting
-- Historical ONT lookup by serial number with CSV export capabilities
-
-### Alerts
-
-- **Direct Multi-Channel Alert Dispatch**: Syslog and ping monitoring alerts are evaluated and dispatched unconditionally to all configured and rule-selected channels (**Discord Webhooks**, **SMTP Email**, and **Telegram**) without user binding lookup bottlenecks.
-- **Color-Coded Visual Status Indicators**: Alerts sent across Discord, Telegram, and Email feature instant status indicators for fast visual understanding:
-  - 🔴 **Red Indication**: Sent for **DOWN / OFFLINE / CRITICAL** incidents (loss-of-signal, link down, host unreachable, PON port down) with red dots, red badges, and `#dc3545` Discord sidebar embeds.
-  - 🟢 **Green Indication**: Sent for **UP / ONLINE / RESTORED** incidents (service recovery, host reachable, link restored, PON port up) with green dots, green badges, and `#28a745` Discord sidebar embeds.
-  - 🟡 **Yellow Indication**: Sent for **WARNING / DEGRADED** states (latency spikes, configuration changes).
-- **Discord Rich Embeds & Webhooks**: Structured Discord embeds with color-coded sidebars (Red for DOWN, Green for UP), formatted parameter fields, and timestamp footers.
-- **Multipart HTML Email Alerts**: Responsive HTML email templates with prominent color-coded status badges, structured details tables, and message highlight boxes alongside plain-text fallbacks.
-- **Telegram Alerts**: Formatted Telegram notifications with bold headers and unicode visual status dots (🔴 for DOWN, 🟢 for UP).
-- **Word-Boundary Regex Matching & Compound Tag Handling**: Accurately differentiates UP and DOWN events even when compound phrases like `Updown` or `Port_Updown` appear in OLT syslog headers.
-- **Alert Rules Engine**: Syslog-based alert rules, ping offline alert rules, host matching, and excluded-host filters.
-
-### Settings and Runtime Control
-
-- Retention visibility and cleanup settings
-- Configurable server ports
-- Session timeout control
-- HTTPS support with generated certificate files
-
-## Current v0.6.1 Highlights
-
-This version includes:
-
-- **Real-Time Live ONT Status & Diagnostic Inspector**: On-demand real-time OLT hardware interrogation directly from the ONT Lookup tab (`POST /api/onu/live_status` & `fetch_single_onu_live`). Provides live online/offline state, optical Rx/Tx dBm attenuation, fiber distance, and firmware info with instant visual feedback.
-- **Extended Polling & Live Query Resilience**: 180s timeout handling with proper AbortSignal chaining for long-running OLT SSH/Telnet operations and targeted ONT live queries.
-- **Ping Monitor Reachability & Reliability Upgrades**: 5-second ICMP ping timeout, automatic TCP reachability fallback (probing ports 80/443/22/8080) for hosts with ICMP blocked/deprioritized, and 1-ping recovery from flap dampening lockout.
-- **Context-Rich Alert Labels**: Target labels and IPs formatted together (`Label (ip)`) across Discord embeds, Telegram notifications, and HTML emails.
-- **React 19 + TypeScript + Watermelon UI Frontend**: High-performance single page application with modern glassmorphism aesthetic, responsive collapsible sidebar, role badges, and seamless route transitions.
-- **Comprehensive Light & Dark Theme Engine**: System-wide theme switcher with full class-based CSS token overrides for high-contrast visibility.
-- **Enhanced ONU Modal & Live Telemetry Inspector (View ONUs)**: Dynamic KPI summary header (Total, Online, Offline, Dying Gasp, Avg/Min Rx Power, Max Distance), dynamic PON port dropdown filter, multi-criteria filtering, and CSV export.
-- **Uplink Traffic Interface Telemetry & Bandwidth Visualizer**: Multi-interface solid/dashed bandwidth curves, live Peak & Low rate metrics, interface cards, and on-demand live polling.
-- **Syslog Device Security & Status Parity**: Active message streams show "Receiving" status with admin authorization controls (Accept, Deny, Delete, Rename).
-- **OLT Automatic Polling Scheduler Daemon**: Reliable background daemon worker executing recurring polls (5–240 min) with past-date self-correction on job resume and per-job fault isolation.
-- **Interactive OLT Polling Progress**: Live animated spinners and elapsed counters across both React SPA and legacy web interfaces during OLT ONU/uplink polls.
-- **Direct Multi-Channel Alert Engine**: Global direct delivery to Discord, Email, and Telegram for all matched Syslog rules and Ping state transitions with full cross-platform encoding compatibility.
-- **System Health Dashboard**: Dedicated primary monitoring dashboard tab with live PC resource graphs (CPU, RAM, Disk, Network) and 24/7 uptime tracking.
-- **Diagnostic Engine**: "Does it need a restart?" automated health analyzer with 1-click remediation actions.
-- **24/7 Power Controls**: In-app restart and shutdown capabilities in Dashboard and Settings with automated reconnection timers.
-- **Visual Alert Color Indications**: Instant visual indicators across Discord, Telegram, and Email (🔴 Red for DOWN / 🟢 Green for UP / 🟡 Yellow for Warning) with Discord rich embeds and multipart HTML email templates.
-- **Word-Boundary Regex Status Detection**: Whole-word regex parsing and compound tag stripping preventing false-positive DOWN alerts on PON port UP messages.
-- **Admin Tab Visibility Guarantee**: Permanent access to all 11 tabs for administrators with resilient tab persistence.
-- **Auto-Restart System**: Launcher automatically detects and restarts unresponsive API processes (Self-Healing).
-- **Service Heartbeats**: Background services log "Healthy" status every 5 minutes for troubleshooting.
-- **Downtime Audit Tool**: Scan logs for historical downtime gaps (`check_downtime.py`).
-- **Threaded Backend Architecture**: Multi-threaded API to ensure UI responsiveness.
-- **Performance Optimized SQL**: High-performance indexes on syslog and trap tables.
-- **Pure PostgreSQL Architecture**: Standardized PostgreSQL implementation across all modules.
-
-See [CHANGELOG.md](CHANGELOG.md) for release details.
-
-## Runtime Architecture
-
-Typical runtime flow:
-
-1. `launcher.pyw` starts the application stack.
-2. `api.py` serves the dashboard/API and runs supporting background workers.
-3. `trap_receiver.py`, `syslog_server.py`, and `tftp_server.py` collect network data.
-4. `olt_connector.py` is used by dashboard/API flows to poll OLTs and store ONU/uplink data.
-5. `alert_engine.py` evaluates rules and sends notifications.
-6. PostgreSQL stores users, events, alert rules/logs, ping status/history, OLT data, and TFTP metadata.
-
-## Technology Stack
-
-- React 19 + TypeScript + Tailwind CSS 3.4 + Chart.js 4 (Modern Frontend)
-- Python 3
-- Flask & Flask-CORS
-- PostgreSQL 12+
-- Paramiko (SSH/Telnet OLT communication)
-- PySNMP
-- Tkinter launcher
-
-## Supported Environment
-
-- Windows 10 / 11
-- Windows Server deployments
-- PostgreSQL 12+
-- Python 3.10+
-- Node.js 18+ (for frontend development)
-
-Administrator rights are typically required for installation and for binding to privileged ports like `69/udp` and `162/udp`.
-
-## Default Services and Ports
-
-Defaults come from [`noc_config.py`](noc_config.py):
-
-- Dashboard HTTP: `5000`
-- Dashboard HTTPS: `5443`
-- Modern Frontend (Dev): `3000`
-- SNMP trap listener: `162/udp`
-- Syslog listener: `5141/udp`
-- TFTP listener: `69/udp`
-- PostgreSQL: `5432`
-
-The dashboard can update listener ports from Settings, and a restart is required after changing them.
-
-## Database
-
-Smart NOC v0.6.1 is purely PostgreSQL-based.
-
-Default app DB values:
-
-- Database: `Smart NOC`
-- User: `adminsql`
-- Password: `adminsql`
-- Host: `localhost`
-- Port: `5432`
-
-Supported environment variable overrides:
-
-- `Smart NOC_PGHOST`
-- `Smart NOC_PGPORT`
-- `Smart NOC_PGUSER`
-- `Smart NOC_PGPASSWORD`
-- `Smart NOC_PGDBNAME`
-
-## Install and Run
-
-### Option 1: Windows menu flow
-
-Use the bundled menu:
+Run the bundled menu:
 
 ```bat
 run.bat
 ```
 
-Recommended order:
+1. **Install or Update Smart NOC**
+2. **Setup PostgreSQL Database**
+3. Start via **`launcher.pyw`** (recommended — supervises API, SNMP, Syslog, and TFTP with watchdog auto-restart)
 
-1. `Install or Update Smart NOC`
-2. `Setup PostgreSQL Database`
-3. Start the app with the launcher or installed scripts
+> For existing installs, stop Smart NOC first and run **Install or Update Smart NOC** without re-running database setup. Supported runtime settings in `noc_config.py` are preserved automatically.
 
-### Option 2: Run from source
-
-Install dependencies:
+### Option 3 — Run from Source
 
 ```powershell
-python -m pip install flask flask-cors pysnmp paramiko psycopg2-binary cryptography
-```
-
-Initialize PostgreSQL:
-
-```bat
+python -m pip install flask flask-cors pysnmp paramiko psycopg2-binary cryptography psutil
 setup_postgres.bat
-```
-
-Start the full stack:
-
-```powershell
 python launcher.pyw
 ```
 
-Start only dashboard/API:
+Frontend build (when modifying `frontend/`):
 
 ```powershell
-python api.py
+cd frontend
+npm install
+npm run build
 ```
 
-## Repository Layout
+### Default Login
+
+If no users exist yet (and `SMARTNOC_INITIAL_ADMIN_PASSWORD` is unset), Smart NOC creates:
+- **Username:** `admin`
+- **Password:** `admin123`
+
+**Change the password immediately after first login** under **Settings → Change Password**.
+
+---
+
+## Configuration & Hardening
+
+Central settings live in [`noc_config.py`](noc_config.py). Supported environment overrides:
+
+- **PostgreSQL:** `SMARTNOC_PGHOST`, `SMARTNOC_PGPORT`, `SMARTNOC_PGUSER`, `SMARTNOC_PGPASSWORD`, `SMARTNOC_PGDBNAME` (legacy `SIMPLENOC_PG*` also accepted).
+- **Reverse Proxy Mode:** `SMARTNOC_PROXY_MODE=1`, `SMARTNOC_WEB_BIND_HOST=127.0.0.1`, `SMARTNOC_PUBLIC_ORIGIN=https://<your-host>:<port>`, and `SMARTNOC_INITIAL_ADMIN_PASSWORD` (12+ chars on fresh installs).
+- **Collector Binding:** `SMARTNOC_COLLECTOR_BIND_HOST` to bind UDP collectors to a private IPv4 interface.
+- **TLS Certificates:** Auto-generated under `data\ssl\cert.pem` and `data\ssl\key.pem`, or overridden via `SSL_CERT` / `SSL_KEY`.
+
+Keep **Syslog (`5141/udp`)**, **SNMP (`162/udp`)**, **TFTP (`69/udp`)**, and **PostgreSQL (`5432/tcp`)** on private networks or VPN tunnels only.
+
+---
+
+## Documentation
+
+- [`software_architecture.md`](software_architecture.md) — System architecture, component matrix, security model, and directory layout.
+- [`SmartNOC_Software_Architecture_v0.6.2.pdf`](SmartNOC_Software_Architecture_v0.6.2.pdf) — Printable architecture specification PDF.
+- [`CHANGELOG.md`](CHANGELOG.md) — Release history and recent changes.
+- [`TROUBLESHOOTING_FAQ.md`](TROUBLESHOOTING_FAQ.md) — Outage triage, database recovery, and collector checks.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — Contribution guidelines and hardware verification rule.
+- [`SECURITY.md`](SECURITY.md) — Vulnerability reporting policy and hardening checklist.
+
+---
+
+## Repository Structure
 
 ```text
-Smart NOC/
-â”œâ”€â”€ api.py
-â”œâ”€â”€ alert_engine.py
-â”œâ”€â”€ frontend/
-â”œâ”€â”€ launcher.pyw
-â”œâ”€â”€ noc_config.py
-â”œâ”€â”€ olt_connector.py
-â”œâ”€â”€ setup.py
-â”œâ”€â”€ setup_postgres.bat
-â”œâ”€â”€ init_postgres.sql
-â”œâ”€â”€ trap_receiver.py
-â”œâ”€â”€ syslog_server.py
-â”œâ”€â”€ tftp_server.py
-â”œâ”€â”€ CHANGELOG.md
-â””â”€â”€ data/ logs/ backups/
+SNOC/
+├── api.py                    # Flask Web & REST API, Ping Engine, Scheduler, Backup/Restore
+├── launcher.pyw              # Windows Supervisor GUI & Watchdog (50 MB capped log piping)
+├── alert_engine.py           # Discord / Telegram / Email Alert Dispatcher
+├── syslog_server.py          # UDP 5141 Syslog Daemon (approval gate & size rotation)
+├── trap_receiver.py          # UDP 162 SNMP Trap Daemon
+├── tftp_server.py            # UDP 69 TFTP Backup Daemon
+├── olt_connector.py          # SSH / Telnet OLT & ONU Polling Library
+├── network_map.py            # Network Mapping Backend Module
+├── noc_config.py             # Central Config, DB Pool & Log Cap Helpers
+├── vsol_mib.py               # Enterprise MIB OID Translation Table
+├── gen_cert.py               # Self-Signed TLS Certificate Generator
+├── frontend/                 # React 19 + TypeScript + Tailwind CSS SPA
+├── docker/                   # Docker Helper Scripts & Smoke Checks
+├── Dockerfile & compose.yaml # Containerized Deployment
+├── data/  backups/  logs/    # SSL Certs, TFTP Archives & 50 MB Capped Logs
+├── LICENSE                   # MIT License (Smartgem Technologies)
+├── CONTRIBUTING.md           # Contribution Guidelines
+└── SECURITY.md               # Security Policy
 ```
 
-## Security and Permissions Model
+---
 
-- Admin users can manage settings, users, alert rules, ping targets, backup/restore, and OLT profiles/jobs.
-- Read-only users can view assigned tabs and operational data.
-- Tab access is controlled at two levels:
-  - global enabled tabs
-  - per-user visible tabs
+## Roadmap
 
-## Known Scope of This Release
+- Multi-vendor OLT driver architecture (ZTE C300/C320/C600, C-Data, HiOSO)
+- Unconfigured ONU discovery & safe provisioning workflows
+- Android companion app for ONT lookup and push alerts
+- Per-OLT user access scoping
 
-This release is focused on Windows-based operations with a local launcher and PostgreSQL backend. It is best suited for small NOC environments, OLT monitoring, backup intake, and internal operations teams.
+---
 
-## Upcoming Updates
+## Support & Feedback
 
-Planned next-step items:
+- Report bugs or submit sanitized OLT CLI/`snmpwalk` output using the [GitHub Issue Templates](.github/ISSUE_TEMPLATE/).
+- If Smart NOC helps your ISP or network operations, **give the repository a star ⭐**!
 
-- Android app to display ONT details
-- Limit users to specific OLT profiles so they cannot view ONU information from other OLTs
+---
 
-## Notes for GitHub
+## License
 
-- Some installer/runtime scripts are Windows-specific by design.
-- The dashboard is a single-file HTML/JS UI rather than a separate frontend framework project.
-- The project currently favors operational simplicity over deep service separation.
-
-## License / Project Status
-
-This repository currently reflects an active in-house operational application build, versioned as Smart NOC v0.6.1.
-
-- `START_NOC.bat` starts SNMP, syslog, and API in background console windows
-- `STOP_NOC.bat` stops the console-window processes
-- `STATUS_NOC.bat` shows a basic status message
-
-Important note:
-
-- `launcher.pyw` is the more complete runtime entrypoint because it starts the TFTP server too.
-
-## Accessing the Dashboard
-
-Default dashboard URL:
-
-- [https://localhost:5443](https://localhost:5443)
-
-If HTTPS certificate generation fails, check logs and try:
-
-- [http://localhost:5000](http://localhost:5000)
-
-On first HTTPS access, the browser may warn about the self-signed certificate. This is expected unless you replace it with a trusted cert.
-
-## Default Login
-
-If no users exist, the application creates this default user automatically:
-
-- Username: `admin`
-- Password: `admin123`
-
-Change the password after first login.
-
-User management notes:
-
-- The `viewer` role is shown as `read-only` in the dashboard UI.
-- Admins can assign visible tabs per user when creating or editing accounts.
-- Per-user tab permissions are stored in the authentication database and applied after login.
-
-## Configuration
-
-The main configuration file is [noc_config.py](noc_config.py).
-
-Key settings include:
-
-- HTTP and HTTPS ports
-- SNMP, syslog, and TFTP ports
-- PostgreSQL connection details
-- retention periods
-- SSL certificate paths
-- The Settings modal also includes configurable server ports, storage retention, session timeout, and visible-tab controls.
-
-The API also auto-generates a self-signed certificate under:
-
-```text
-data\ssl\cert.pem
-data\ssl\key.pem
-```
-
-You can replace these with your own certificate and key by setting `SSL_CERT` and `SSL_KEY` in `noc_config.py`.
-
-## OLT Connection Profiles
-
-In the `OLT Connect` section:
-
-- OLT profiles store login credentials, OLT model, connection mode, and uplink port definitions.
-- Supported connection modes are `auto`, `ssh`, and `telnet`.
-- The same OLT IP can be added more than once if the ports differ.
-- OLT profile uniqueness is based on `IP address + SSH port + Telnet port`.
-- Exact duplicates of the same `IP + SSH port + Telnet port` are rejected.
-
-This behavior is enforced in both the API and the database schema.
-
-## Services and Runtime Behavior
-
-Main runtime components:
-
-- `api.py` - dashboard, API, authentication, polling routes, reports, and HTTPS
-- `trap_receiver.py` - UDP listener for SNMP traps
-- `syslog_server.py` - UDP syslog listener and state tracker
-- `tftp_server.py` - receives TFTP backup uploads
-- `alert_engine.py` - stores alert rules and email settings
-
-The launcher writes service logs into the `logs` directory.
-
-Typical log files:
-
-- `logs\API_and_Dashboard.log`
-- `logs\SNMP_Trap_Receiver.log`
-- `logs\Syslog_Server.log`
-- `logs\TFTP_Server.log`
-
-The batch startup scripts also write logs such as:
-
-- `logs\api.log`
-- `logs\snmp.log`
-- `logs\syslog.log`
-
-## Data Storage
-
-Application data is kept under the working directory or installed directory:
-
-- `data\` - app data, SSL files, and local storage paths
-- `backups\` - backup exports and retained files
-- `logs\` - runtime logs
-
-Although some variable names still reference legacy `.db` file paths, the active database engine in this version is PostgreSQL.
-
-## Uninstall
-
-Using the menu:
-
-```bat
-run.bat
-```
-
-Then choose:
-
-- `3. Uninstall Smart NOC`
-
-The uninstaller:
-
-- stops and removes Smart NOC services if present
-- removes scheduled tasks
-- stops running Smart NOC processes
-- removes shortcuts
-- optionally preserves `data`, `backups`, and `logs`
-- schedules removal of `C:\Smart NOC`
-
-## Troubleshooting
-
-### Installer cannot find Python
-
-- Install Python from [python.org](https://www.python.org/downloads/)
-- enable `Add Python to PATH`
-- avoid the Windows Store stub-only install
-
-### PostgreSQL setup fails
-
-- confirm PostgreSQL Server is installed and running
-- confirm `psql.exe` exists
-- verify the PostgreSQL superuser password
-- verify port `5432` is reachable locally
-
-### HTTPS does not start
-
-- install `cryptography`
-- check whether `data\ssl\cert.pem` and `data\ssl\key.pem` can be created
-- verify port `5443` is free
-- inspect the API log for `[SSL]` errors
-
-### SNMP, syslog, or TFTP listeners do not bind
-
-- run as Administrator
-- verify ports `162`, `5141`, and `69` are not already in use
-- allow inbound rules in Windows Firewall
-
-### Dashboard loads but collectors are not running
-
-- start the app with `launcher.pyw` instead of `api.py`
-- if using installed scripts, prefer `launcher.pyw` over `START_NOC.bat` when you need TFTP too
-
-## Git Upload Notes
-
-Before pushing this repository to GitHub or another remote:
-
-- make sure secrets are not hardcoded for production use
-- review default PostgreSQL credentials in `noc_config.py`
-- review the default `admin/admin123` login behavior
-- decide whether to commit generated logs, backups, or runtime data
-- add a `.gitignore` if you do not want `logs/`, `data/ssl/`, or generated files tracked
-
-Suggested exclusions for Git:
-
-```gitignore
-logs/
-data/ssl/
-__pycache__/
-*.pyc
-```
-
-## Summary
-
-For a clean Windows install:
-
-1. Install Python 3.10+ and PostgreSQL.
-2. Run `run.bat` as Administrator.
-3. Choose `Install or Update Smart NOC`.
-4. Choose `Setup PostgreSQL Database`.
-5. Start the app with `launcher.pyw`.
-6. Open `https://localhost:5443`.
-7. Log in with `admin / admin123` and change the password.
+MIT — **Smartgem Technologies**. See [`LICENSE`](LICENSE).

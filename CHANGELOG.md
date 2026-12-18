@@ -2,11 +2,45 @@
 
 ---
 
-## [Unreleased] - Bug Fixes & ONT Lookup via VLAN Feature
+## [Unreleased]
+
+## v0.6.3 - Linux Docker Preview and Network Map Beta
 
 ### Added
+- **Linux x86-64 deployment**: Added a Docker Compose stack with the dashboard, PostgreSQL, and optional Syslog, SNMP trap, and TFTP collectors. The GitHub Actions release job publishes the tested image to GHCR.
+- **Network Map cable status**: Up links show animated green dots and down links show a red ×. Recent stored uplink readings supply initial status for mapped OLT ports without a Syslog event. The map sends no additional OLT polls.
+- **Network Map equipment and sites**: Added an Other device with editable WAN and LAN ports and a searchable site picker that can create and retain empty sites.
+- **Network Map**: Map GPON and EPON OLTs, switches, routers, ONTs, and ISP handoffs across sites. Connect named ports, record VLAN tagging, highlight an ISP or VLAN, and see management reachability and the latest successful ONT inventory counts. Approved mapped Syslog port events update the corresponding cable without additional OLT polling. Encrypted system backups include the map configuration.
+- **App-Wide Trigger Validation & Live Password Feedback**: Added `POST /api/auth/verify_password` in `api.py` for live administrator password validation on blur in `UsersView.tsx`, live passphrase/password match hints in `UsersView.tsx` and `SettingsModal.tsx`, and clickable trigger validation with inline `StatusMessage` guidance across `UsersView.tsx`, `SettingsModal.tsx`, `OntLookupView.tsx`, `UplinkTrafficView.tsx`, `AlertsView.tsx`, `OltConnectView.tsx`, `TftpBackupsView.tsx`, and `PingMonitorView.tsx`.
+- **Header Notification Unread Badge**: Added live polling and per-user unread tracking to the header notification bell (`AppLayout.tsx`, `NotificationsModal.tsx`), displaying an unread count badge and highlighting newly arrived items when opened.
+- **View ONUs Per-Column Sorting & Filtering**: Added clickable sort arrows (`↑` / `↓`) and per-heading filter controls across all 9 columns (`PON`, `ONU ID`, `Status`, `Serial No`, `Name / Model`, `Rx Power`, `Tx Power`, `Distance`, `State`) in `OnuModal.tsx` (e.g., sorting `Distance` from `0 m` to max meters).
+- **50 MB System Log Size Cap**: Added `trim_log_file_if_needed()`, `trim_all_logs_in_dir()`, and `pipe_process_output_to_log()` in `noc_config.py` and wired them into `launcher.pyw` and `api.py` so `API_and_Dashboard.log` and other runtime `.log` files never exceed 50 MB (retaining the newest 25 MB on a clean line boundary).
+
+### Changed
+- **Software Architecture Documentation & PDF**: Updated `software_architecture.md`, `software_architecture.html`, and generated `SmartNOC_Software_Architecture_v0.6.2.pdf` to reflect the 50 MB log cap, `/api/auth/verify_password`, `ping_status` restore sync, unread notification badge, sortable/filterable ONU modal, Poll Sessions error reporting, TFTP sticky actions, and app-wide trigger validation.
+- **OLT Connect Actions Layout**: Organized `Get ONU Info`, `View ONUs`, `Poll Config`, and `Uplink` into an aligned 2x2 action grid with matching icons and separated admin Edit/Delete buttons in `OltConnectView.tsx`.
+
+### Fixed
+- **Network Map cables and removal**: Parallel cables have separate paths and selection targets. Administrators can remove a connected device and review its affected links before saving the map.
+- **Network Map OLT ports**: Marked the map Beta and populated physical ports from V1600G1 and V1600G1B model layouts. Added editable port roles and Syslog aliases, and preserved links and VLAN assignments when adding ports or reassigning an existing cable.
+- **Partial ONT serial lookup**: Discover distinct full serial and OLT matches before loading the selected ONT's optical history. Filter by OLT and open its configured management URL from Ping Monitor.
+- **Ping Targets Backup & Restore Sync**: Updated `restore_full_backup()` and `resume_ping_targets()` in `api.py` to seed/sync `ping_status` from restored `ping_targets` (`enabled=1`), remove stale `ping_status` rows, and immediately call `resume_ping_targets()` after `backup_restore()` so restored ping targets appear and resume monitoring on new devices. Updated `UsersView.tsx` to list the included tables in the backup panel and download confirmation.
+- **TFTP Backup Table Layout & Download Reliability**: Combined `Filename` and `Stored As` into a width-capped, truncated **File / Archive** column and pinned the **Actions** (`DL` / `Del`) column sticky on the right in `TftpBackupsView.tsx` so buttons stay visible without swiping right. Replaced the raw `<a href>` download link with an in-app `fetch` download handler showing inline errors, and added a `BACKUP_DIR` / `tftp_config.backup_dir` fallback in `tftp_download()` (`api.py`).
+- **System Encrypted Backup Download UX & Serialization**: Added passphrase requirement hints (`12+` chars), disabled styling, loading feedback, and DOM-attached anchor download in `UsersView.tsx`. Added `default=str` JSON serialization, `information_schema.tables` existence checks in `build_full_backup()`, and `X-Forwarded-Proto: https` support in `_backup_request()` (`api.py`).
+- **Poll Sessions History Error Reporting**: Fixed field mismatches in `OltConnectView.tsx` (`status`, `duration_s`, computed `offline`, and `error` details) and updated `olt_connector.py` so failed or empty OLT polls record `last_status = 'failed'` and display `FAILED` with the error message instead of `0 / 0 / OK`.
+- **Dashboard Light Mode Hero Banner Contrast**: Updated the System & Application Status Overview hero card and doughnut borders in `HealthDashboardView.tsx` and `index.css` so light mode uses high-contrast light gradients instead of dark slate gradients.
+
+---
+
+## v0.6.2 - ONT Lookup History, VLAN Lookup & Bug Fixes
+
+### Added
+- Added a dashboard notification bell for dispatched and in-app network alerts, failed sign-ins, and password changes. Account activity is scoped to the signed-in user or available across accounts to administrators.
+- Added one-click replay for the last 10 distinct ONT searches across serial, PPPoE/phone, and OLT VLAN modes. History persists per account in the browser and can be cleared from ONT Lookup.
+- Added an administrator Syslog sender approval inbox and pending count. New events and alerts require an approved source and hostname pair.
+- Added opt-in Waitress hosting behind a same-host HTTPS reverse proxy, secure cookies and origin checks, and a configurable private collector interface.
 - **Database-First PPPoE / Landline ONT Lookup (`POST /api/onu/pppoe_lookup`)**:
-  - Search ONTs by PPPoE subscriber username (e.g. `pe4290290469_sid@ftth.bsnl.in`) or numeric subscriber phone number (e.g. `4290290469`).
+  - Search ONTs by `{ppoe_username}` or a numeric service number.
   - Queries strictly against the PostgreSQL `onu_configs` table with `LATERAL JOIN` to latest `onu_data` optical readings — zero live OLT CLI queries during search.
   - Added "By PPPoE / Phone" search mode in `OntLookupView.tsx` with detailed results table (Subscriber/PPPoE, Description, WAN VLAN, Optical Rx, Distance, OLT, PON/ONU, Serial, Profiles) and instant KPI cards.
 - **Manual "Poll Config" Button in Registered OLTs**:
@@ -29,6 +63,7 @@
   - Enables viewing any past historical poll snapshot for an OLT via `/api/olt/poll_dates` and `/api/olt/poll_times`.
 
 ### Changed
+- Syslog stores events only when they match an enabled Syslog alert rule. Background retention preserves the configured age limit and trims the oldest live data from 200 MB to 100 MB. A read-only preview shows the first cleanup's estimated impact.
 - **Deprecated and Retired Legacy UI Fallback**: The application now exclusively delivers the modern React 19 Single-Page Application (`frontend/dist/`). Cleaned up routing in `api.py` so `/` and `/login` serve the React SPA directly without dual-mode fallback logic, rendering a friendly administrator guidance page if assets are ever missing.
 - **Top Bar & Settings Simplification**: Removed the `⏮ Legacy UI` switcher button from `AppLayout.tsx` and the legacy dashboard switcher block from `SettingsModal.tsx`.
 - **Packaging Simplification**: Removed `dashboard.html` and `login.html` from `setup.py` copy list, relying purely on `frontend/dist/`.
@@ -38,6 +73,13 @@
 - **Legacy Route Flags**: Retired `/?legacy=1` URL query parameter handling and obsolete `render_versioned_html` helper in `api.py`.
 
 ### Fixed
+- Corrected version rendering in the dashboard and login screen and removed subscriber identifiers from ONT Lookup examples.
+- Fixed self-service password updates and made the form available in Settings to all signed-in users. Password or role changes invalidate older sessions.
+- Restricted backup operations to reauthenticated administrators, encrypted new exports with a separate passphrase, and preserved OLT IDs and job references on restore.
+- Preserved installed runtime settings when applying a Windows installer upgrade. Existing Syslog approvals and OLT configuration carry over.
+- Replaced pure white light-mode panels with muted surfaces and improved text and status contrast. Syslog retention now deletes expired records in batches instead of clearing the table when it crosses a size threshold.
+- Report PostgreSQL availability independently in the launcher and return HTTP 503 when the login database query fails. Suppress watchdog restarts while PostgreSQL is unavailable.
+- Reconnect Syslog and SNMP database writers with backoff, cap their pending queues, and report discarded writes. Preserve existing Syslog device authorization when initializing the database.
 - **PPPoE WAN VLAN Overwrite Fix**: In `olt_connector.py` `_parse_running_config()`, WAN parameters are now grouped by index (`wan_adv index <N>`), mapping the WAN VLAN to the specific index configuring PPPoE/Internet (e.g. VLAN 148), avoiding overwrite by later VoIP/DHCP services (e.g. VLAN 1831). Rejoined wrapped PPPoE usernames with whitespace collapsed and extracted phone numbers across standard prefixes.
 - **Poll Config Timeout & Abort Fix**: In `olt_connector.py`, overhauled `poll_onu_running_configs` CLI execution to read prompt responses immediately in 50ms intervals instead of waiting static 2.0s sleeps per command, cutting polling time from ~4 minutes to ~15-25 seconds. Extended frontend request timeout to 300s in `api.ts` and improved abort error messaging.
 - **Scheduler "config" Validation Fix**: Updated job creation and update routes in `api.py` (`save_olt_job`, `update_olt_job`) to accept `'config'` alongside `'full'`, `'uplink'`, and `'onu'`. Added `24 hrs (Daily)` (`1440` min) option to scheduler interval dropdown in `OltConnectView.tsx`.

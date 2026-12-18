@@ -50,6 +50,8 @@ init_tftp_db()
 
 # ── HELPERS ───────────────────────────────────────────────────────────────────
 def get_backup_dir():
+    if cfg.CONTAINER_MODE:
+        return BACKUP_DIR
     try:
         rows = query_db(TFTP_DB, "SELECT backup_dir FROM tftp_config WHERE id=1")
         d = rows[0]['backup_dir'] if rows and rows[0].get('backup_dir') else BACKUP_DIR
@@ -191,37 +193,27 @@ def session_timeout_watcher():
                 log_file(k[0], s['olt_name'], s['olt_id'], s['filename'],
                          s['stored_name'], 0, s['file_path'], 'timeout')
 
-def heartbeat_worker(service_name):
-    """Log a heartbeat message every 5 minutes."""
-    while True:
-        try:
-            import datetime
-            now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            print(f"[{now}] [HEARTBEAT] {service_name} is running healthy.")
-        except Exception:
-            pass
-        time.sleep(300)
-
 threading.Thread(target=session_timeout_watcher, daemon=True).start()
-threading.Thread(target=heartbeat_worker, args=("TFTP Server",), daemon=True).start()
 
 # ── MAIN SERVER ───────────────────────────────────────────────────────────────
 def start():
     os.makedirs(BACKUP_DIR, exist_ok=True)
-    print(f"[TFTP] Smart NOC v0.5.6.4 TFTP Server")
+    print(f"[TFTP] Smart NOC v{cfg.APP_VERSION} TFTP Server")
     print(f"[TFTP] Listening on UDP port {TFTP_PORT}")
     print(f"[TFTP] Backup dir: {get_backup_dir()}")
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        sock.bind(('', TFTP_PORT))
+        sock.bind((cfg.COLLECTOR_BIND_HOST, TFTP_PORT))
     except PermissionError:
-        print(f"[TFTP] ERROR: Cannot bind port {TFTP_PORT} — run as Administrator")
-        return
+        print(f"[TFTP] ERROR: Permission denied binding UDP port {TFTP_PORT}")
+        raise
     except OSError as e:
         print(f"[TFTP] ERROR: {e}")
-        return
+        raise
+
+    threading.Thread(target=cfg.collector_heartbeat, args=("tftp", "TFTP Server"), daemon=True).start()
 
     print(f"[TFTP] Ready — waiting for OLT backups...")
 

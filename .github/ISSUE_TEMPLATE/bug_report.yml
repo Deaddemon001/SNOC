@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Smart NOC
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear summary of what happened and what you expected.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Smart NOC Version
+      placeholder: "e.g. v0.6.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment Method
+      options:
+        - Windows (launcher.pyw / run.bat)
+        - Docker Compose
+        - Run from source
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Go to '...'
+        2. Click '...'
+        3. See error
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs (Redacted)
+      description: Paste any relevant log output. Remove public IPs, passwords, PPPoE IDs, and phone numbers first.
+      render: text

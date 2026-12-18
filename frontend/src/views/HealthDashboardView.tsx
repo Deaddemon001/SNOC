@@ -94,12 +94,20 @@ export const HealthDashboardView: React.FC<HealthDashboardViewProps> = ({ onOpen
   const isOptimal = overallStatus === 'optimal'
   const isWarning = overallStatus === 'warning'
 
+  const isDark = theme === 'dark'
+
   const diagBadgeText = isOptimal ? 'OPTIMAL HEALTH' : isWarning ? 'ATTENTION REQUIRED' : 'ACTION REQUIRED'
-  const diagBadgeColor = isOptimal
-    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+  const diagBadgeColor = isDark
+    ? isOptimal
+      ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+      : isWarning
+      ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+      : 'bg-rose-500/10 text-rose-400 border-rose-500/30'
+    : isOptimal
+    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
     : isWarning
-    ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-    : 'bg-rose-500/10 text-rose-400 border-rose-500/30'
+    ? 'bg-amber-100 text-amber-800 border-amber-300'
+    : 'bg-rose-100 text-rose-800 border-rose-300'
 
   const sys = data?.system || {}
   const proc = data?.process || {}
@@ -126,7 +134,6 @@ export const HealthDashboardView: React.FC<HealthDashboardViewProps> = ({ onOpen
   const threads = proc.threads_count || 0
 
   // Chart theme
-  const isDark = theme === 'dark'
   const tickColor = isDark ? '#64748b' : '#475569'
   const gridColor = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.06)'
 
@@ -177,7 +184,7 @@ export const HealthDashboardView: React.FC<HealthDashboardViewProps> = ({ onOpen
         type: 'linear' as const,
         position: 'left' as const,
         grid: { color: gridColor },
-        ticks: { color: '#00e5ff', font: { size: 9, family: 'Share Tech Mono' }, callback: (v: any) => v + '%' },
+        ticks: { color: isDark ? '#00e5ff' : '#07566a', font: { size: 9, family: 'Share Tech Mono' }, callback: (v: any) => v + '%' },
         beginAtZero: true,
         max: 100
       },
@@ -185,7 +192,7 @@ export const HealthDashboardView: React.FC<HealthDashboardViewProps> = ({ onOpen
         type: 'linear' as const,
         position: 'right' as const,
         grid: { drawOnChartArea: false },
-        ticks: { color: '#f59e0b', font: { size: 9, family: 'Share Tech Mono' }, callback: (v: any) => v + ' MB' },
+        ticks: { color: isDark ? '#f59e0b' : '#794009', font: { size: 9, family: 'Share Tech Mono' }, callback: (v: any) => v + ' MB' },
         beginAtZero: true
       }
     }
@@ -202,7 +209,7 @@ export const HealthDashboardView: React.FC<HealthDashboardViewProps> = ({ onOpen
         data: [Math.round(appRamMb), Math.round(otherRamMb), Math.round(freeRamMb)],
         backgroundColor: ['#00e5ff', '#f97316', '#10b981'],
         borderWidth: 1,
-        borderColor: '#020617'
+        borderColor: isDark ? '#020617' : '#f2f5f7'
       }
     ]
   }
@@ -239,7 +246,7 @@ export const HealthDashboardView: React.FC<HealthDashboardViewProps> = ({ onOpen
         ],
         backgroundColor: ['#00e5ff', '#10b981', '#f59e0b', '#8b5cf6', '#0284c7'],
         borderWidth: 1,
-        borderColor: '#020617'
+        borderColor: isDark ? '#020617' : '#f2f5f7'
       }
     ]
   }
@@ -301,34 +308,44 @@ export const HealthDashboardView: React.FC<HealthDashboardViewProps> = ({ onOpen
     <div className="space-y-6">
       {/* ── DIAGNOSTIC HERO BANNER ───────────────────────────────────── */}
       <div className={`p-5 sm:p-6 rounded-2xl border transition-all ${
-        isOptimal
-          ? 'bg-gradient-to-r from-slate-900 via-slate-900/90 to-emerald-950/30 border-emerald-500/20'
+        isDark
+          ? isOptimal
+            ? 'bg-gradient-to-r from-slate-900 via-slate-900/90 to-emerald-950/30 border-emerald-500/20'
+            : isWarning
+            ? 'bg-gradient-to-r from-slate-900 via-slate-900/90 to-amber-950/30 border-amber-500/20'
+            : 'bg-gradient-to-r from-slate-900 via-slate-900/90 to-rose-950/30 border-rose-500/20'
+          : isOptimal
+          ? 'bg-gradient-to-r from-white via-slate-50 to-emerald-50 border-emerald-300/80 shadow-sm'
           : isWarning
-          ? 'bg-gradient-to-r from-slate-900 via-slate-900/90 to-amber-950/30 border-amber-500/20'
-          : 'bg-gradient-to-r from-slate-900 via-slate-900/90 to-rose-950/30 border-rose-500/20'
+          ? 'bg-gradient-to-r from-white via-slate-50 to-amber-50 border-amber-300/80 shadow-sm'
+          : 'bg-gradient-to-r from-white via-slate-50 to-rose-50 border-rose-300/80 shadow-sm'
       }`}>
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-2">
             <div className="flex items-center gap-2.5 flex-wrap">
               <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold border tracking-wider flex items-center gap-1.5 ${diagBadgeColor}`}>
-                <span className={`w-1.5 h-1.5 rounded-full ${isOptimal ? 'bg-emerald-400' : isWarning ? 'bg-amber-400' : 'bg-rose-400'} animate-pulse`} />
+                <span className={`w-1.5 h-1.5 rounded-full ${
+                  isDark
+                    ? (isOptimal ? 'bg-emerald-400' : isWarning ? 'bg-amber-400' : 'bg-rose-400')
+                    : (isOptimal ? 'bg-emerald-600' : isWarning ? 'bg-amber-600' : 'bg-rose-600')
+                } animate-pulse`} />
                 {diagBadgeText}
               </span>
-              <span className="text-xs font-mono text-slate-400">
+              <span className={`text-xs font-mono ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
                 Host: {sys.hostname || 'Local'} ({sys.os || 'Windows'}) &bull; Python {proc.python_version || '3.x'} &bull; {sys.cpu_count || 4} Cores
               </span>
             </div>
-            <h2 className="text-lg sm:text-xl font-bold tracking-wide text-slate-100">
+            <h2 className={`text-lg sm:text-xl font-bold tracking-wide ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
               System &amp; Application Status Overview
             </h2>
-            <p className="text-xs text-slate-300 max-w-3xl leading-relaxed">
-              <strong className="text-cyan-400">{diag.headline || 'System Optimal'}</strong> &mdash;{' '}
+            <p className={`text-xs max-w-3xl leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+              <strong className={isDark ? 'text-cyan-400' : 'text-cyan-700'}>{diag.headline || 'System Optimal'}</strong> &mdash;{' '}
               {diag.verdict || 'Analyzing Smart NOC background services, processes, and database connectivity...'}
             </p>
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap shrink-0">
-            {isAdmin && (
+            {isAdmin && data && !data.managed_by_compose && (
               <>
                 <button
                   onClick={() => onOpenRestart('all')}
@@ -565,7 +582,9 @@ export const HealthDashboardView: React.FC<HealthDashboardViewProps> = ({ onOpen
                   <td className="py-3 px-4 text-slate-400">{s.last_heartbeat_ago || '-'}</td>
                   {isAdmin && (
                     <td className="py-3 px-4 text-center">
-                      {s.key === 'postgres' ? (
+                      {data?.managed_by_compose ? (
+                        <span className="text-[10px] text-slate-400">Docker Compose</span>
+                      ) : s.key === 'postgres' ? (
                         <span className="text-[10px] text-slate-500">System DB</span>
                       ) : (
                         <button

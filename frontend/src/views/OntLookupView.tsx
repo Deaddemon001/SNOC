@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react'
-import { Search, X, Radio, Activity, Compass, Gauge, AlertCircle, Zap, RefreshCw, Wifi, WifiOff, Layers, Cpu, User, Phone, FileText } from 'lucide-react'
+import React, { useState, useEffect, useRef } from 'react'
+import { Search, X, Radio, Activity, Compass, Gauge, AlertCircle, Zap, RefreshCw, Wifi, WifiOff, Layers, Cpu, User, Phone, FileText, History } from 'lucide-react'
 import { Line } from 'react-chartjs-2'
 import {
   Chart as ChartJS,
@@ -13,8 +13,51 @@ import {
 import { apiFetch, apiPost } from '../api'
 import { useTheme } from '../context/ThemeContext'
 import { StatusMessage } from '../components/shared/StatusMessage'
+import { managementUrl } from '../managementUrl'
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Filler, Tooltip)
+
+type RecentSearch =
+  | { mode: 'serial' | 'pppoe'; query: string }
+  | { mode: 'vlan'; query: string; oltId: string; oltLabel: string }
+
+const recentSearchLimit = 10
+
+interface SerialMatch {
+  id: number
+  serial_no: string
+  olt_ip: string | null
+  olt_name: string | null
+  pon_port: string | null
+  onu_id: string | null
+  rx_power: number | null
+  poll_time: string
+  website: string | null
+}
+
+const oltMatchKey = (match: SerialMatch) => JSON.stringify([match.olt_ip ?? '', match.olt_name ?? ''])
+
+function recentSearchId(search: RecentSearch) {
+  const query = search.mode === 'vlan' ? search.query : search.query.toLowerCase()
+  return JSON.stringify([search.mode, query, search.mode === 'vlan' ? search.oltId : ''])
+}
+
+function readRecentSearches(key: string): RecentSearch[] | undefined {
+  try {
+    const entries: unknown = JSON.parse(window.localStorage.getItem(key) ?? '[]')
+    if (!Array.isArray(entries)) return []
+    return entries.filter((entry): entry is RecentSearch =>
+      typeof entry?.query === 'string' && Boolean(entry.query.trim()) && (
+        entry.mode === 'serial' || entry.mode === 'pppoe' || (
+          entry.mode === 'vlan' && typeof entry.oltId === 'string' && Boolean(entry.oltId) &&
+          typeof entry.oltLabel === 'string'
+        )
+      )
+    ).slice(0, recentSearchLimit)
+  } catch {
+    return undefined
+  }
+}
 
 interface LiveResult {
   success: boolean
@@ -34,14 +77,21 @@ interface LiveResult {
   error?: string
 }
 
-export const OntLookupView: React.FC = () => {
+export const OntLookupView: React.FC<{ username: string }> = ({ username }) => {
   const { theme } = useTheme()
+  const historyKey = `snoc_ont_recent_searches:${username}`
+  const [recentSearches, setRecentSearches] = useState(() => readRecentSearches(historyKey) ?? [])
 
   // Search mode state: 'serial' | 'vlan' | 'pppoe'
   const [searchMode, setSearchMode] = useState<'serial' | 'vlan' | 'pppoe'>('serial')
   
   // Serial search states
   const [serial, setSerial] = useState('')
+  const [matches, setMatches] = useState<SerialMatch[]>([])
+  const [oltFilter, setOltFilter] = useState('')
+  const [serialMatch, setSerialMatch] = useState<SerialMatch | null>(null)
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const lookupRequest = useRef(0)
   
   // PPPoE / Phone search states
   const [pppoeQuery, setPppoeQuery] = useState('')
@@ -69,8 +119,8 @@ export const OntLookupView: React.FC = () => {
       const data = await apiFetch('/api/olt/profiles')
       const list = Array.isArray(data) ? data : []
       setOltProfiles(list)
-      if (list.length > 0 && !selectedOltId) {
-        setSelectedOltId(String(list[0].id))
+      if (list.length > 0) {
+        setSelectedOltId(current => current || String(list[0].id))
       }
     } catch (_) {}
   }
@@ -79,60 +129,138 @@ export const OntLookupView: React.FC = () => {
     loadOltProfiles()
   }, [])
 
-  const handleSerialSearch = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault()
-    const sn = serial.trim()
+  useEffect(() => {
+    function syncHistory(event: StorageEvent) {
+      if (event.key === historyKey || event.key === null) {
+        setRecentSearches(readRecentSearches(historyKey) ?? [])
+      }
+    }
+    window.addEventListener('storage', syncHistory)
+    return () => window.removeEventListener('storage', syncHistory)
+  }, [historyKey])
+
+  const rememberSearch = (search: RecentSearch) => {
+    const id = recentSearchId(search)
+    const previous = readRecentSearches(historyKey) ?? recentSearches
+    const next = [search, ...previous.filter(entry => recentSearchId(entry) !== id)].slice(0, recentSearchLimit)
+    setRecentSearches(next)
+    try {
+      window.localStorage.setItem(historyKey, JSON.stringify(next))
+    } catch {
+      // Keep history available in this view when browser storage is unavailable.
+    }
+  }
+
+  const clearHistory = () => {
+    setRecentSearches([])
+    try {
+      window.localStorage.removeItem(historyKey)
+    } catch {
+      // The in-memory history has already been cleared.
+    }
+  }
+
+  const selectSerialMatch = async (match: SerialMatch) => {
+    const request = ++lookupRequest.current
+    setSerialMatch(match)
+    setRows([])
+    setLiveResult(null)
+    setLiveError('')
+    setStatusMsg({ text: '', ok: false })
+    setHistoryLoading(true)
+    try {
+      const query = new URLSearchParams({
+        exact: '1', serial_no: match.serial_no,
+        olt_ip: match.olt_ip || '', olt_name: match.olt_name || '',
+      })
+      const history = await apiFetch<any[]>(`/api/onu/history?${query}`)
+      if (request === lookupRequest.current) setRows(history)
+    } catch (err: any) {
+      if (request === lookupRequest.current) setStatusMsg({ text: err.message || 'History unavailable', ok: false })
+    } finally {
+      if (request === lookupRequest.current) setHistoryLoading(false)
+    }
+  }
+
+  const handleSerialSearch = async (query: string) => {
+    const sn = query.trim()
     if (!sn) {
       setStatusMsg({ text: 'Please enter an ONT serial number.', ok: false })
       return
     }
+    const request = ++lookupRequest.current
+    setMatches([])
+    setSerialMatch(null)
+    setOltFilter('')
+    setRows([])
+    setHistoryLoading(false)
     setLoading(true)
     setStatusMsg({ text: '', ok: false })
     setLiveResult(null)
     setLiveError('')
     try {
-      const data = await apiFetch(`/api/onu/history?serial_no=${encodeURIComponent(sn)}`)
-      const list = Array.isArray(data) ? data : []
-      setRows(list)
+      const { matches: list, truncated } = await apiFetch<{ matches: SerialMatch[]; truncated: boolean }>(
+        `/api/onu/serial_matches?serial_no=${encodeURIComponent(sn)}`
+      )
+      if (request !== lookupRequest.current) return
+      rememberSearch({ mode: 'serial', query: sn })
+      setMatches(list)
+      setLoading(false)
       if (!list.length) {
         setStatusMsg({ text: `No polling history found for serial "${sn}".`, ok: false })
+      } else if (list.length === 1) {
+        void selectSerialMatch(list[0])
       } else {
-        setStatusMsg({ text: `${list.length} historical records retrieved for serial "${sn}"`, ok: true })
+        setStatusMsg({ text: truncated ? 'Showing the first 200 matches. Refine the serial to narrow the search.' : 'Select an ONT to view its optical history.', ok: true })
       }
     } catch (err: any) {
-      setStatusMsg({ text: err.message || 'Lookup failed', ok: false })
+      if (request === lookupRequest.current) setStatusMsg({ text: err.message || 'Lookup failed', ok: false })
     } finally {
-      setLoading(false)
+      if (request === lookupRequest.current) setLoading(false)
     }
   }
 
-  const handleVlanSearch = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault()
-    const vlan = vlanId.trim()
+  const handleVlanSearch = async (query: string, oltId: string, fromHistory = false) => {
+    const vlan = query.trim()
     if (!vlan) {
       setStatusMsg({ text: 'Please enter a VLAN number.', ok: false })
       return
     }
-    if (!selectedOltId) {
+    if (!oltId) {
       setStatusMsg({ text: 'Please select an OLT profile.', ok: false })
       return
     }
 
-    const olt = oltProfiles.find(p => String(p.id) === String(selectedOltId))
+    const request = ++lookupRequest.current
     setLoading(true)
     setStatusMsg({ text: '', ok: false })
     setLiveResult(null)
     setLiveError('')
 
     try {
-      const res = await apiPost('/api/onu/vlan_lookup', {
-        olt_id: selectedOltId,
+      const profiles = fromHistory ? await apiFetch('/api/olt/profiles') : oltProfiles
+      if (request !== lookupRequest.current) return
+      const availableProfiles = Array.isArray(profiles) ? profiles : []
+      const olt = availableProfiles.find(p => String(p.id) === oltId)
+      if (fromHistory) {
+        setOltProfiles(availableProfiles)
+        if (!olt) {
+          setSelectedOltId('')
+          setStatusMsg({ text: 'The saved OLT profile is no longer available. Select an OLT to search this VLAN.', ok: false })
+          return
+        }
+      }
+
+      const res = await apiPost('/api/onu/vlan_lookup', fromHistory ? { olt_id: oltId, vlan_id: vlan } : {
+        olt_id: oltId,
         olt_name: olt?.name || '',
         olt_ip: olt?.ip || '',
-        vlan_id: vlan
+        vlan_id: vlan,
       })
+      if (request !== lookupRequest.current) return
 
       if (res.success) {
+        rememberSearch({ mode: 'vlan', query: vlan, oltId, oltLabel: olt?.name || olt?.ip || `OLT ${oltId}` })
         const list = Array.isArray(res.onus) ? res.onus : []
         setRows(list)
         if (!list.length) {
@@ -144,24 +272,26 @@ export const OntLookupView: React.FC = () => {
         setStatusMsg({ text: res.error || 'VLAN lookup failed', ok: false })
       }
     } catch (err: any) {
-      setStatusMsg({ text: err.backendError || err.message || 'VLAN lookup failed', ok: false })
+      if (request === lookupRequest.current) setStatusMsg({ text: err.backendError || err.message || 'VLAN lookup failed', ok: false })
     } finally {
-      setLoading(false)
+      if (request === lookupRequest.current) setLoading(false)
     }
   }
 
-  const handlePppoeSearch = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault()
-    const q = pppoeQuery.trim()
+  const handlePppoeSearch = async (query: string) => {
+    const q = query.trim()
     if (!q) {
       setStatusMsg({ text: 'Please enter a PPPoE username or subscriber phone number.', ok: false })
       return
     }
+    const request = ++lookupRequest.current
     setLoading(true)
     setStatusMsg({ text: '', ok: false })
     setLiveResult(null)
     try {
       const res = await apiPost('/api/onu/pppoe_lookup', { pppoe: q })
+      if (request !== lookupRequest.current) return
+      if (res.success) rememberSearch({ mode: 'pppoe', query: q })
       const list = Array.isArray(res.results) ? res.results : []
       setRows(list)
       if (!list.length) {
@@ -176,14 +306,17 @@ export const OntLookupView: React.FC = () => {
         })
       }
     } catch (err: any) {
-      setStatusMsg({ text: err.message || 'Lookup failed', ok: false })
+      if (request === lookupRequest.current) setStatusMsg({ text: err.message || 'Lookup failed', ok: false })
     } finally {
-      setLoading(false)
+      if (request === lookupRequest.current) setLoading(false)
     }
   }
 
   const handleDirectPollConfig = async (oltId: string) => {
-    if (!oltId) return
+    if (!oltId) {
+      setPollConfigMsg('Select an OLT profile from the dropdown first to poll its running config.')
+      return
+    }
     setPollConfigLoading(true)
     setPollConfigMsg('Connecting to OLT and reading running-configs...')
 
@@ -202,7 +335,7 @@ export const OntLookupView: React.FC = () => {
       if (res.success) {
         setPollConfigMsg(`Config poll complete! ${res.saved ?? 0} ONT configs saved to database.`)
         if (pppoeQuery.trim()) {
-          handlePppoeSearch()
+          handlePppoeSearch(pppoeQuery)
         }
       } else {
         setPollConfigMsg(`Config poll failed: ${res.error || 'Unknown error'}`)
@@ -216,6 +349,12 @@ export const OntLookupView: React.FC = () => {
   }
 
   const handleClear = () => {
+    setLoading(false)
+    ++lookupRequest.current
+    setHistoryLoading(false)
+    setMatches([])
+    setSerialMatch(null)
+    setOltFilter('')
     setSerial('')
     setVlanId('')
     setPppoeQuery('')
@@ -226,9 +365,26 @@ export const OntLookupView: React.FC = () => {
     setLiveError('')
   }
 
+  const replaySearch = (search: RecentSearch) => {
+    handleClear()
+    setSearchMode(search.mode)
+    if (search.mode === 'vlan') {
+      setVlanId(search.query)
+      setSelectedOltId(search.oltId)
+      void handleVlanSearch(search.query, search.oltId, true)
+    } else if (search.mode === 'serial') {
+      setSerial(search.query)
+      void handleSerialSearch(search.query)
+    } else {
+      setPppoeQuery(search.query)
+      void handlePppoeSearch(search.query)
+    }
+  }
+
   const handleGetLiveStatus = async () => {
     const latest = rows[0]
     if (!latest) return
+    const request = lookupRequest.current
 
     setLiveLoading(true)
     setLiveError('')
@@ -243,12 +399,14 @@ export const OntLookupView: React.FC = () => {
         pon_port:  String(latest.pon_port  ?? ''),
         onu_id:    cleanOnuId,
         serial_no: latest.serial_no || serial.trim(),
+        strict_olt: searchMode === 'serial',
       }
       const result: LiveResult = await apiFetch('/api/onu/live_status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       })
+      if (request !== lookupRequest.current) return
       setLiveResult(result)
       if (result.success) {
         const freshRow = {
@@ -271,13 +429,17 @@ export const OntLookupView: React.FC = () => {
         setLiveError(result.error || 'Live query failed')
       }
     } catch (err: any) {
-      setLiveError(err.message || 'Network error')
+      if (request === lookupRequest.current) setLiveError(err.message || 'Network error')
     } finally {
       setLiveLoading(false)
     }
   }
 
   const latest = rows.length ? rows[0] : null
+  const matchedOlts = new Map(matches.map(match => [
+    oltMatchKey(match), [match.olt_name, match.olt_ip].filter(Boolean).join(' · ') || 'Unknown OLT',
+  ]))
+  const visibleMatches = matches.filter(match => !oltFilter || oltMatchKey(match) === oltFilter)
 
   const isOnline = (r: any) => {
     if (!r) return false
@@ -393,14 +555,17 @@ export const OntLookupView: React.FC = () => {
 
         {/* Search Mode Forms */}
         {searchMode === 'serial' ? (
-          <form onSubmit={handleSerialSearch} className="flex flex-col sm:flex-row gap-3">
+          <form onSubmit={event => {
+            event.preventDefault()
+            void handleSerialSearch(serial)
+          }} className="flex flex-col sm:flex-row gap-3">
             <div className="relative flex-1">
               <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={serial}
                 onChange={e => setSerial(e.target.value)}
-                placeholder="Enter full GPON serial number (e.g. VSOL12345678, GPON0054D7B8...)"
+                placeholder="Enter a full or partial ONT serial"
                 className="w-full bg-slate-950/80 border border-slate-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500 font-mono"
               />
             </div>
@@ -423,14 +588,17 @@ export const OntLookupView: React.FC = () => {
           </form>
         ) : searchMode === 'pppoe' ? (
           <div className="space-y-3">
-            <form onSubmit={handlePppoeSearch} className="flex flex-col sm:flex-row gap-3">
+            <form onSubmit={event => {
+              event.preventDefault()
+              void handlePppoeSearch(pppoeQuery)
+            }} className="flex flex-col sm:flex-row gap-3">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={pppoeQuery}
                   onChange={e => setPppoeQuery(e.target.value)}
-                  placeholder="Enter PPPoE username or landline/phone (e.g. 4290290469, pe4290290469_sid@ftth.bsnl.in...)"
+                  placeholder="Enter {ppoe_username} or service number"
                   className="w-full bg-slate-950/80 border border-slate-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500 font-mono"
                 />
               </div>
@@ -471,7 +639,7 @@ export const OntLookupView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleDirectPollConfig(pollConfigOltId)}
-                  disabled={!pollConfigOltId || pollConfigLoading}
+                  disabled={pollConfigLoading}
                   className="px-3 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 rounded-lg font-bold text-xs flex items-center gap-1 disabled:opacity-40 transition-all"
                 >
                   <RefreshCw className={`w-3 h-3 ${pollConfigLoading ? 'animate-spin' : ''}`} />
@@ -486,7 +654,10 @@ export const OntLookupView: React.FC = () => {
             )}
           </div>
         ) : (
-          <form onSubmit={handleVlanSearch} className="flex flex-col sm:flex-row gap-3">
+          <form onSubmit={event => {
+            event.preventDefault()
+            void handleVlanSearch(vlanId, selectedOltId)
+          }} className="flex flex-col sm:flex-row gap-3">
             {/* Select OLT */}
             <div className="min-w-[200px]">
               <select
@@ -494,6 +665,7 @@ export const OntLookupView: React.FC = () => {
                 onChange={e => setSelectedOltId(e.target.value)}
                 className="w-full bg-slate-950/80 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm text-cyan-300 focus:outline-none focus:border-cyan-500 font-mono"
               >
+                {(!selectedOltId || oltProfiles.length === 0) && <option value="">Select an OLT</option>}
                 {oltProfiles.map(p => (
                   <option key={p.id} value={p.id}>
                     {p.name || p.ip} ({p.ip})
@@ -534,9 +706,93 @@ export const OntLookupView: React.FC = () => {
         )}
 
         <StatusMessage msg={statusMsg.text} ok={statusMsg.ok} />
+
+        {recentSearches.length > 0 && (
+          <section aria-labelledby="ont-recent-searches" className="space-y-2 border-t border-slate-800 pt-3">
+            <div className="flex items-center justify-between gap-3">
+              <h3 id="ont-recent-searches" className="flex items-center gap-2 text-xs font-bold text-slate-300">
+                <History aria-hidden="true" className="h-4 w-4 text-cyan-400" />
+                Recent searches
+              </h3>
+              <button
+                type="button"
+                onClick={clearHistory}
+                disabled={loading || pollConfigLoading}
+                className="rounded px-2 py-1 text-xs text-slate-400 hover:text-slate-100 focus-visible:outline focus-visible:outline-cyan-400 disabled:opacity-50"
+              >
+                Clear history
+              </button>
+            </div>
+            <ul className="flex flex-wrap gap-2">
+              {recentSearches.map(search => {
+                const modeLabel = search.mode === 'serial' ? 'Serial' : search.mode === 'pppoe' ? 'PPPoE / Phone' : 'VLAN'
+                const detail = search.mode === 'vlan' ? `${search.query} · ${search.oltLabel}` : search.query
+                return (
+                  <li key={recentSearchId(search)} className="max-w-full">
+                    <button
+                      type="button"
+                      onClick={() => replaySearch(search)}
+                      disabled={loading || liveLoading || pollConfigLoading}
+                      title={`${modeLabel} ${detail}`}
+                      className="flex max-w-full items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-1.5 text-xs text-slate-100 hover:border-cyan-500 focus-visible:outline focus-visible:outline-cyan-400 disabled:opacity-50"
+                    >
+                      <span className="shrink-0 text-slate-400">{modeLabel}</span>
+                      <span className="truncate font-mono">{detail}</span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
+        )}
       </div>
 
       {/* KPI Cards + Live Status */}
+      {searchMode === 'serial' && matches.length > 0 && (
+        <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-bold text-slate-100">Matching ONTs</h3>
+            <label className="text-sm text-slate-300">
+              Filter by OLT
+              <select
+                value={oltFilter}
+                className="ml-2 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1"
+                onChange={event => {
+                  const filter = event.target.value
+                  setOltFilter(filter)
+                  if (serialMatch && filter && oltMatchKey(serialMatch) !== filter) {
+                    ++lookupRequest.current
+                    setSerialMatch(null)
+                    setRows([])
+                    setHistoryLoading(false)
+                    setLiveResult(null)
+                    setLiveError('')
+                  }
+                  const candidates = matches.filter(match => !filter || oltMatchKey(match) === filter)
+                  if (candidates.length === 1 && candidates[0].id !== serialMatch?.id) void selectSerialMatch(candidates[0])
+                }}
+              >
+                <option value="">All OLTs</option>
+                {[...matchedOlts].map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+              </select>
+            </label>
+          </div>
+          <div className="max-h-60 overflow-auto divide-y divide-slate-800">
+            {visibleMatches.map(match => (
+              <button key={match.id} type="button" aria-pressed={serialMatch?.id === match.id}
+                onClick={() => void selectSerialMatch(match)}
+                className="flex w-full flex-wrap items-center justify-between gap-2 p-2 text-left text-sm hover:bg-slate-800 aria-pressed:bg-cyan-500/15">
+                <span className="font-mono text-cyan-300">{match.serial_no}</span>
+                <span className="text-slate-200">{matchedOlts.get(oltMatchKey(match))} · PON {match.pon_port ?? '—'} / ONU {match.onu_id ?? '—'}</span>
+                <span className="text-slate-300">
+                  {match.rx_power == null ? 'No Rx reading' : `${match.rx_power} dBm`} · {new Date(match.poll_time).toLocaleString()}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       {latest && (
         <div className="space-y-4 animate-in fade-in duration-200">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
@@ -600,6 +856,24 @@ export const OntLookupView: React.FC = () => {
               <div className="text-xs font-mono text-cyan-400">
                 {latest.pon_port != null ? `PON ${latest.pon_port}` : `ONU #${latest.onu_id || '?'}`}
               </div>
+              {serialMatch?.olt_ip && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-mono text-slate-300">{serialMatch.olt_ip}</span>
+                  {managementUrl(serialMatch.website) ? (
+                    <a className="text-cyan-400 underline" href={managementUrl(serialMatch.website)}
+                      target="_blank" rel="noopener noreferrer">Open OLT</a>
+                  ) : (
+                    <button type="button" className="text-cyan-400 underline" onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(serialMatch.olt_ip!)
+                        setStatusMsg({ text: 'OLT IP copied.', ok: true })
+                      } catch {
+                        setStatusMsg({ text: 'Could not copy the OLT IP.', ok: false })
+                      }
+                    }}>Copy IP</button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -709,7 +983,7 @@ export const OntLookupView: React.FC = () => {
         <div className="flex items-center justify-between mb-4">
           <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-cyan-400">Optical Level (Rx Power Trend)</h3>
           <span className="text-[10px] font-mono text-slate-500">
-            {rows.length ? `${rows.length} poll measurements` : 'Search to populate'}
+            {historyLoading ? 'Loading selected ONT…' : rows.length ? `${rows.length} poll measurements` : 'Search to populate'}
           </span>
         </div>
         <div className="flex-1 min-h-[220px]">

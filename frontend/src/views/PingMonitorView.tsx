@@ -14,6 +14,8 @@ import { apiFetch, apiPost } from '../api'
 import { useAuth } from '../context/AuthContext'
 import { useTheme } from '../context/ThemeContext'
 import { usePolling } from '../hooks/usePolling'
+import { StatusMessage } from '../components/shared/StatusMessage'
+import { managementUrl } from '../managementUrl'
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Filler, Tooltip)
 
@@ -28,6 +30,7 @@ export const PingMonitorView: React.FC = () => {
   const [selectedIp, setSelectedIp] = useState('')
   const [histLabel, setHistLabel] = useState('Click any host row to view history')
   const [histRows, setHistRows] = useState<any[]>([])
+  const [addMsg, setAddMsg] = useState({ text: '', ok: false })
 
   const loadData = async () => {
     try {
@@ -41,21 +44,26 @@ export const PingMonitorView: React.FC = () => {
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!newIp.trim()) {
-      alert('Please enter an IP address.')
+      setAddMsg({ text: 'Enter an IP address or hostname to monitor.', ok: false })
       return
     }
     try {
-      await apiPost('/api/ping/add', {
+      const r = await apiPost('/api/ping/add', {
         ip: newIp.trim(),
         name: newName.trim(),
         website: newWebsite.trim()
       })
+      if (r.success === false) {
+        setAddMsg({ text: r.error || 'Failed to add target.', ok: false })
+        return
+      }
+      setAddMsg({ text: `Added ${newName.trim() || newIp.trim()} to ICMP monitoring.`, ok: true })
       setNewIp('')
       setNewName('')
       setNewWebsite('')
       loadData()
     } catch (e: any) {
-      alert(e.message)
+      setAddMsg({ text: e.message || 'Failed to add target.', ok: false })
     }
   }
 
@@ -129,12 +137,6 @@ export const PingMonitorView: React.FC = () => {
   const latBarPct = (t: any) => {
     const maxLat = Math.max(200, (t.avg_latency || t.latency_ms || 50) * 3)
     return Math.min(100, ((t.latency_ms || 0) / maxLat) * 100)
-  }
-
-  const normalizeUrl = (u: string) => {
-    const v = (u || '').trim()
-    if (!v) return ''
-    return /^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : `http://${v}`
   }
 
   const isDark = theme === 'dark'
@@ -241,6 +243,7 @@ export const PingMonitorView: React.FC = () => {
             {isAdmin ? '+ Add Target' : 'View Only'}
           </button>
         </form>
+        <StatusMessage msg={addMsg.text} ok={addMsg.ok} />
       </div>
 
       {/* ── MONITORED TARGETS TABLE ──────────────────────────────────── */}
@@ -322,7 +325,7 @@ export const PingMonitorView: React.FC = () => {
                       <td className="py-2.5 px-4 text-center">
                         {t.website ? (
                           <a
-                            href={normalizeUrl(t.website)}
+                            href={managementUrl(t.website) || undefined}
                             target="_blank"
                             rel="noopener noreferrer"
                             onClick={e => e.stopPropagation()}

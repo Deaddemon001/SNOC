@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { Settings, X, Save, RotateCw, Power, ShieldCheck, Database, Sliders, Clock } from 'lucide-react'
+import { Settings, X, Save, RotateCw, Power, ShieldCheck, Database, Sliders, Clock, KeyRound } from 'lucide-react'
 import { apiFetch, apiPost } from '../../api'
 import { useAuth, SETTINGS_TAB_OPTIONS } from '../../context/AuthContext'
 import { StatusMessage } from '../shared/StatusMessage'
@@ -33,6 +33,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onOpenRes
 
   const [retention, setRetention] = useState<Record<string, number>>({})
   const [ports, setPorts] = useState<Record<string, number>>({})
+  const [managedByCompose, setManagedByCompose] = useState(false)
   const [selectedTabs, setSelectedTabs] = useState<string[]>([])
   const [sessionTimeout, setSessionTimeout] = useState<number>(30)
 
@@ -40,6 +41,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onOpenRes
   const [portMsg, setPortMsg] = useState({ text: '', ok: false })
   const [tabsMsg, setTabsMsg] = useState({ text: '', ok: false })
   const [timeoutMsg, setTimeoutMsg] = useState({ text: '', ok: false })
+  const [passwords, setPasswords] = useState({ current: '', next: '', confirm: '' })
+  const [passwordMessage, setPasswordMessage] = useState({ text: '', ok: false })
+  const [savingPassword, setSavingPassword] = useState(false)
+
+  const changePassword = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!passwords.current) {
+      setPasswordMessage({ text: 'Enter your current password first.', ok: false })
+      return
+    }
+    if (passwords.next.length < 6) {
+      setPasswordMessage({ text: 'New password must be at least 6 characters.', ok: false })
+      return
+    }
+    if (passwords.next === passwords.current) {
+      setPasswordMessage({ text: 'New password must be different from your current password.', ok: false })
+      return
+    }
+    if (passwords.next !== passwords.confirm) {
+      setPasswordMessage({ text: 'New passwords do not match.', ok: false })
+      return
+    }
+    setSavingPassword(true)
+    setPasswordMessage({ text: 'Updating password...', ok: true })
+    try {
+      await apiPost('/api/auth/change_password', {
+        current_password: passwords.current,
+        new_password: passwords.next
+      })
+      setPasswords({ current: '', next: '', confirm: '' })
+      setPasswordMessage({ text: 'Password updated.', ok: true })
+    } catch (error: any) {
+      setPasswordMessage({ text: error.message, ok: false })
+    } finally {
+      setSavingPassword(false)
+    }
+  }
 
   useEffect(() => {
     async function loadData() {
@@ -49,7 +87,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onOpenRes
       } catch (_) {}
       try {
         const p = await apiFetch('/api/settings/ports')
-        if (p) setPorts(p)
+        if (p) {
+          setPorts(p)
+          setManagedByCompose(p.managed_by_compose === true)
+        }
       } catch (_) {}
       try {
         const u = await apiFetch('/api/settings/ui')
@@ -64,6 +105,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onOpenRes
   }, [])
 
   const saveRetention = async () => {
+    for (const k of RETENTION_KEYS) {
+      const val = Number(retention[k.id])
+      if (!Number.isFinite(val) || val < 1) {
+        setRetMsg({ text: `${k.label} retention must be at least 1 day.`, ok: false })
+        return
+      }
+    }
     try {
       const res = await apiPost('/api/settings/retention', retention)
       setRetMsg({ text: res.success ? 'Retention settings saved.' : (res.error || 'Failed'), ok: Boolean(res.success) })
@@ -73,6 +121,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onOpenRes
   }
 
   const savePorts = async () => {
+    for (const p of PORT_KEYS) {
+      const val = Number(ports[p.id])
+      if (!Number.isInteger(val) || val < 1 || val > 65535) {
+        setPortMsg({ text: `${p.label} port must be between 1 and 65535.`, ok: false })
+        return
+      }
+    }
     try {
       const res = await apiPost('/api/settings/ports', ports)
       setPortMsg({ text: res.message || (res.success ? 'Ports updated. App restart required.' : 'Failed'), ok: Boolean(res.success) })
@@ -134,6 +189,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onOpenRes
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6 text-sm">
+          <form onSubmit={changePassword} noValidate className="space-y-3 rounded-xl border border-slate-800 p-4">
+            <h3 className="flex items-center gap-2 font-bold text-slate-100">
+              <KeyRound className="h-4 w-4" /> Change Password
+            </h3>
+            {([
+              ['current', 'Current password', 'current-password'],
+              ['next', 'New password', 'new-password'],
+              ['confirm', 'Confirm new password', 'new-password']
+            ] as const).map(([key, label, autocomplete]) => (
+              <label key={key} className="block space-y-1 text-xs text-slate-300">
+                <span>{label}</span>
+                <input type="password" autoComplete={autocomplete}
+                  value={passwords[key]} onChange={e => setPasswords({ ...passwords, [key]: e.target.value })}
+                  placeholder={key === 'next' ? 'At least 6 characters' : undefined}
+                  className="block w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-slate-100" />
+              </label>
+            ))}
+            {passwords.confirm.length > 0 && (
+              <p className={`text-[11px] font-mono ${passwords.next === passwords.confirm ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {passwords.next === passwords.confirm ? 'New passwords match' : 'New passwords do not match'}
+              </p>
+            )}
+            <StatusMessage msg={passwordMessage.text} ok={passwordMessage.ok} loading={savingPassword} />
+            <button type="submit" disabled={savingPassword}
+              className="rounded-lg bg-cyan-500 px-3 py-2 text-xs font-bold text-slate-950 disabled:opacity-60">
+              {savingPassword ? 'Updating…' : 'Update Password'}
+            </button>
+          </form>
           {/* Data Retention */}
           {isAdmin && (
             <section className="space-y-3 pb-6 border-b border-slate-800">
@@ -180,6 +263,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onOpenRes
                       type="number"
                       min={1}
                       max={65535}
+                      readOnly={managedByCompose}
                       value={ports[p.id] ?? ''}
                       onChange={e => setPorts({ ...ports, [p.id]: parseInt(e.target.value) || 0 })}
                       className="w-20 px-2 py-1 text-right text-xs font-mono bg-slate-900 border border-slate-700 rounded text-cyan-300 focus:outline-none focus:border-cyan-400"
@@ -188,12 +272,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onOpenRes
                 ))}
               </div>
               <StatusMessage msg={portMsg.text} ok={portMsg.ok} />
-              <button
+              {managedByCompose ? <p className="text-xs text-slate-400">Published ports and service controls are managed through Docker Compose.</p> : <button
                 onClick={savePorts}
                 className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/20 transition-all flex items-center gap-1.5"
               >
                 <Save className="w-3.5 h-3.5" /> Save Ports
-              </button>
+              </button>}
             </section>
           )}
 
@@ -256,7 +340,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onOpenRes
           </section>
 
           {/* Power Controls */}
-          {isAdmin && (
+          {isAdmin && !managedByCompose && (
             <section className="space-y-3 pb-6 border-b border-slate-800">
               <div className="flex items-center gap-2 text-rose-400 font-bold text-xs uppercase tracking-wider">
                 <Power className="w-4 h-4" />

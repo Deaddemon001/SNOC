@@ -1,0 +1,42 @@
+name: OLT Hardware / Firmware Support
+description: Submit sanitized CLI output or SNMP walk data for an OLT model or firmware
+title: "[OLT Support]: "
+labels: ["enhancement", "hardware"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please **redact all sensitive data** (passwords, SNMP communities, public IPs, subscriber names, PPPoE usernames, and phone/landline numbers) before submitting.
+  - type: input
+    id: vendor_model
+    attributes:
+      label: OLT Vendor & Model
+      placeholder: "e.g. V-SOL V1600G1, ZTE C320, C-Data FD1608S"
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware Version
+      placeholder: "e.g. V2.0.3R"
+    validations:
+      required: true
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: Protocol
+      options:
+        - SSH
+        - Telnet
+        - SNMP v1/v2c
+        - Both CLI & SNMP
+    validations:
+      required: true
+  - type: textarea
+    id: raw_output
+    attributes:
+      label: Sanitized Raw CLI / snmpwalk Output
+      description: Include commands run and the exact device output (with sensitive values redacted).
+      render: text
+    validations:
+      required: true

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { Users, Plus, KeyRound, Shield, Download, Upload, Trash2, Edit2, CheckSquare } from 'lucide-react'
+import { Users, Plus, Shield, Download, Upload, Trash2, Edit2, CheckSquare } from 'lucide-react'
 import { apiFetch, apiPost } from '../api'
 import { useAuth, ALL_TABS, roleLabel } from '../context/AuthContext'
 import { StatusMessage } from '../components/shared/StatusMessage'
@@ -21,15 +21,11 @@ export const UsersView: React.FC = () => {
     assigned_ping: [] as string[]
   })
 
-  // Change Pass Form
-  const [passForm, setPassForm] = useState({ current: '', next: '', confirm: '' })
-
   // Edit User Modal
   const [editModal, setEditModal] = useState<any | null>(null)
 
   // Status messages
   const [addMsg, setAddMsg] = useState({ text: '', ok: false })
-  const [passMsg, setPassMsg] = useState({ text: '', ok: false })
   const [editMsg, setEditMsg] = useState({ text: '', ok: false })
   const [bakMsg, setBakMsg] = useState({ text: '', ok: false })
 
@@ -57,6 +53,10 @@ export const UsersView: React.FC = () => {
   const handleAddUser = async () => {
     if (!newUser.username.trim() || !newUser.password) {
       setAddMsg({ text: 'Username and password are required.', ok: false })
+      return
+    }
+    if (newUser.password.length < 6) {
+      setAddMsg({ text: 'Password must be at least 6 characters.', ok: false })
       return
     }
     try {
@@ -108,49 +108,119 @@ export const UsersView: React.FC = () => {
     }
   }
 
-  const handleChangePassword = async () => {
-    if (!passForm.next || passForm.next !== passForm.confirm) {
-      setPassMsg({ text: 'New passwords do not match.', ok: false })
+  const [backupCredentials, setBackupCredentials] = useState({ currentPassword: '', passphrase: '' })
+  const [backupBusy, setBackupBusy] = useState(false)
+  const [adminPwCheck, setAdminPwCheck] = useState<{
+    status: 'idle' | 'checking' | 'valid' | 'invalid'
+    message: string
+    checkedValue: string
+  }>({ status: 'idle', message: '', checkedValue: '' })
+
+  const verifyAdminPassword = async (pwd: string) => {
+    if (!pwd) {
+      setAdminPwCheck({ status: 'idle', message: '', checkedValue: '' })
+      return true
+    }
+    if (adminPwCheck.checkedValue === pwd && (adminPwCheck.status === 'valid' || adminPwCheck.status === 'invalid')) {
+      return adminPwCheck.status === 'valid'
+    }
+    setAdminPwCheck({ status: 'checking', message: 'Verifying administrator password...', checkedValue: pwd })
+    try {
+      const res = await apiPost('/api/auth/verify_password', { password: pwd })
+      if (res.valid) {
+        setAdminPwCheck({ status: 'valid', message: 'Administrator password is valid.', checkedValue: pwd })
+        return true
+      }
+      setAdminPwCheck({
+        status: 'invalid',
+        message: res.error || 'Administrator password is incorrect.',
+        checkedValue: pwd
+      })
+      return false
+    } catch (e: any) {
+      setAdminPwCheck({
+        status: 'invalid',
+        message: e?.message || 'Unable to verify administrator password.',
+        checkedValue: pwd
+      })
+      return false
+    }
+  }
+
+  const handleDownloadBackup = async () => {
+    if (!backupCredentials.currentPassword) {
+      setBakMsg({ text: 'Enter your administrator password first.', ok: false })
       return
     }
-    try {
-      const r = await apiPost('/api/auth/change_password', {
-        current_password: passForm.current,
-        new_password: passForm.next
+    if (backupCredentials.passphrase.length < 12) {
+      setBakMsg({
+        text: `Backup passphrase must be at least 12 characters (${backupCredentials.passphrase.length}/12 entered).`,
+        ok: false
       })
-      if (r.success) {
-        setPassMsg({ text: 'Password updated successfully.', ok: true })
-        setPassForm({ current: '', next: '', confirm: '' })
-      } else {
-        setPassMsg({ text: r.error || 'Failed', ok: false })
-      }
-    } catch (e: any) {
-      setPassMsg({ text: e.message, ok: false })
+      return
+    }
+    if (backupCredentials.passphrase === backupCredentials.currentPassword) {
+      setBakMsg({ text: 'Backup passphrase must be different from your administrator password.', ok: false })
+      return
+    }
+    setBackupBusy(true)
+    setBakMsg({ text: 'Generating encrypted backup...', ok: true })
+    try {
+      const backup = await apiPost('/api/backup/download', {
+        current_password: backupCredentials.currentPassword,
+        passphrase: backupCredentials.passphrase
+      })
+      const url = URL.createObjectURL(new Blob([JSON.stringify(backup)], { type: 'application/json' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `SmartNOC_backup_${new Date().toISOString().slice(0, 10)}.json`
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      setTimeout(() => URL.revokeObjectURL(url), 10000)
+      setBakMsg({
+        text: 'Encrypted backup downloaded, including Network Map configuration.',
+        ok: true
+      })
+      setBackupCredentials({ currentPassword: '', passphrase: '' })
+      setAdminPwCheck({ status: 'idle', message: '', checkedValue: '' })
+    } catch (error: any) {
+      setBakMsg({ text: error.message || 'Backup download failed.', ok: false })
+    } finally {
+      setBackupBusy(false)
     }
   }
 
-  const handleDownloadBackup = () => {
-    window.location.href = '/api/backup/download'
+  const handleRestoreClick = () => {
+    if (!backupCredentials.currentPassword) {
+      setBakMsg({ text: 'Enter your administrator password first before selecting a backup file.', ok: false })
+      return
+    }
+    fileInputRef.current?.click()
   }
 
-  const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    if (!confirm(`Restore system configuration from ${file.name}? Current database settings will be overwritten.`)) return
-    const formData = new FormData()
-    formData.append('backup', file)
+  const handleRestoreFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file || !confirm(`Restore configuration from ${file.name}? Included settings will be replaced.`)) return
+    if (file.size > 19 * 1024 * 1024) {
+      setBakMsg({ text: 'Backup file is too large.', ok: false })
+      return
+    }
+    setBackupBusy(true)
     setBakMsg({ text: 'Restoring backup...', ok: true })
     try {
-      const r = await fetch('/api/backup/restore', { method: 'POST', body: formData, credentials: 'include' })
-      const d = await r.json()
-      if (d.success) {
-        setBakMsg({ text: 'Restore complete. Reloading data...', ok: true })
-        loadData()
-      } else {
-        setBakMsg({ text: d.error || 'Restore failed', ok: false })
-      }
-    } catch (err: any) {
-      setBakMsg({ text: err.message, ok: false })
+      const backup = JSON.parse(await file.text())
+      await apiPost('/api/backup/restore', {
+        current_password: backupCredentials.currentPassword,
+        passphrase: backupCredentials.passphrase,
+        backup
+      })
+      window.location.assign('/login')
+    } catch (error: any) {
+      setBakMsg({ text: error.message, ok: false })
+    } finally {
+      setBackupBusy(false)
     }
   }
 
@@ -311,51 +381,6 @@ export const UsersView: React.FC = () => {
           </div>
         )}
 
-        {/* Change Password */}
-        <div className="p-5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-4">
-          <h3 className="text-sm font-bold tracking-wide text-slate-100 flex items-center gap-2">
-            <KeyRound className="w-4 h-4 text-cyan-400" />
-            Change Password
-          </h3>
-          <div className="space-y-3">
-            <div>
-              <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">Current Password</label>
-              <input
-                type="password"
-                value={passForm.current}
-                onChange={e => setPassForm({ ...passForm, current: e.target.value })}
-                className="w-full px-3 py-1.5 text-xs font-mono bg-slate-950 border border-slate-800 rounded-lg text-slate-100 focus:outline-none focus:border-cyan-500"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">New Password</label>
-              <input
-                type="password"
-                value={passForm.next}
-                onChange={e => setPassForm({ ...passForm, next: e.target.value })}
-                className="w-full px-3 py-1.5 text-xs font-mono bg-slate-950 border border-slate-800 rounded-lg text-slate-100 focus:outline-none focus:border-cyan-500"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">Confirm New Password</label>
-              <input
-                type="password"
-                value={passForm.confirm}
-                onChange={e => setPassForm({ ...passForm, confirm: e.target.value })}
-                className="w-full px-3 py-1.5 text-xs font-mono bg-slate-950 border border-slate-800 rounded-lg text-slate-100 focus:outline-none focus:border-cyan-500"
-              />
-            </div>
-
-            <StatusMessage msg={passMsg.text} ok={passMsg.ok} />
-
-            <button
-              onClick={handleChangePassword}
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 uppercase tracking-wider transition-all"
-            >
-              Update Password
-            </button>
-          </div>
-        </div>
       </div>
 
       {/* ── BACKUP & RESTORE PANEL ───────────────────────────────────── */}
@@ -366,19 +391,95 @@ export const UsersView: React.FC = () => {
             System Encrypted Backup &amp; Disaster Recovery
           </h3>
           <p className="text-xs font-mono text-slate-400">
-            Export all OLT credentials, alert rules, user accounts, and settings as an encrypted archive.
+            Includes users, settings, alert rules, ping targets, TFTP config, OLT profiles/jobs, and Network Map configuration. Enter your administrator password and a separate backup passphrase.
           </p>
 
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="space-y-1 text-xs text-slate-300">
+              <span>Administrator password</span>
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={backupCredentials.currentPassword}
+                onChange={e => {
+                  const val = e.target.value
+                  setBackupCredentials({ ...backupCredentials, currentPassword: val })
+                  if (adminPwCheck.checkedValue !== val) {
+                    setAdminPwCheck({ status: 'idle', message: '', checkedValue: '' })
+                  }
+                }}
+                onBlur={() => void verifyAdminPassword(backupCredentials.currentPassword)}
+                placeholder="Enter your current admin password"
+                className="block w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-slate-100"
+              />
+              {adminPwCheck.status !== 'idle' ? (
+                <div className={`text-[11px] font-mono ${
+                  adminPwCheck.status === 'valid'
+                    ? 'text-emerald-400'
+                    : adminPwCheck.status === 'checking'
+                    ? 'text-cyan-400'
+                    : 'text-rose-400'
+                }`}>
+                  {adminPwCheck.message}
+                </div>
+              ) : (
+                <div className="text-[11px] font-mono text-slate-500">
+                  Verified on blur or when downloading/restoring
+                </div>
+              )}
+            </label>
+            <label className="space-y-1 text-xs text-slate-300">
+              <div className="flex items-center justify-between gap-2">
+                <span>Backup passphrase</span>
+                <span className={`text-[10px] font-mono ${
+                  backupCredentials.passphrase.length >= 12 && backupCredentials.passphrase !== backupCredentials.currentPassword
+                    ? 'text-emerald-400'
+                    : 'text-slate-500'
+                }`}>
+                  {backupCredentials.passphrase.length}/12+ chars
+                </span>
+              </div>
+              <input
+                type="password"
+                autoComplete="off"
+                value={backupCredentials.passphrase}
+                onChange={e => setBackupCredentials({ ...backupCredentials, passphrase: e.target.value })}
+                placeholder="At least 12 characters, different from login password"
+                className="block w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-slate-100"
+              />
+              {backupCredentials.passphrase.length === 0 ? (
+                <div className="text-[11px] font-mono text-slate-500">
+                  Required: 12+ characters, different from admin password
+                </div>
+              ) : backupCredentials.passphrase.length < 12 ? (
+                <div className="text-[11px] font-mono text-amber-400">
+                  Too short ({backupCredentials.passphrase.length}/12 characters minimum)
+                </div>
+              ) : backupCredentials.passphrase === backupCredentials.currentPassword ? (
+                <div className="text-[11px] font-mono text-rose-400">
+                  Must be different from your administrator password
+                </div>
+              ) : (
+                <div className="text-[11px] font-mono text-emerald-400">
+                  Passphrase valid
+                </div>
+              )}
+            </label>
+          </div>
           <div className="flex flex-wrap gap-3">
             <button
+              type="button"
+              disabled={backupBusy}
               onClick={handleDownloadBackup}
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/20 transition-all flex items-center gap-2"
+              className="px-4 py-2 rounded-xl text-xs font-bold bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center gap-2"
             >
-              <Download className="w-3.5 h-3.5" /> Download System Backup
+              <Download className="w-3.5 h-3.5" /> {backupBusy ? 'Creating Backup...' : 'Download System Backup'}
             </button>
             <button
-              onClick={() => fileInputRef.current?.click()}
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-all flex items-center gap-2"
+              type="button"
+              disabled={backupBusy}
+              onClick={handleRestoreClick}
+              className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center gap-2"
             >
               <Upload className="w-3.5 h-3.5" /> Restore Backup File
             </button>
@@ -391,7 +492,7 @@ export const UsersView: React.FC = () => {
             />
           </div>
 
-          <StatusMessage msg={bakMsg.text} ok={bakMsg.ok} />
+          <StatusMessage msg={bakMsg.text} ok={bakMsg.ok} loading={backupBusy} />
         </div>
       )}
 

@@ -34,6 +34,7 @@ export const OltConnectView: React.FC = () => {
   const [editId, setEditId] = useState<string>('')
   const [pollingId, setPollingId] = useState<number | null>(null)
   const [configPollingId, setConfigPollingId] = useState<number | null>(null)
+  const [uplinkPollingId, setUplinkPollingId] = useState<number | null>(null)
 
   // Profile Form
   const emptyForm = {
@@ -102,12 +103,20 @@ export const OltConnectView: React.FC = () => {
     loadJobs()
   }, [])
 
+  const isSessionFailed = (s: any) =>
+    s?.success === false ||
+    (s?.status != null && String(s.status).toLowerCase() !== 'ok') ||
+    Boolean(s?.error && String(s.error).trim())
+
   // KPI Calculations
   const lastPollTime = sessions.length ? new Date(sessions[0].poll_time).toLocaleTimeString() : '—'
   const latestSnapshot = (() => {
     for (const s of sessions) {
-      if (s.onu_count != null) {
-        return { total: s.onu_count, online: s.online_count ?? '—', offline: s.offline_count ?? '—' }
+      if (!isSessionFailed(s) && s.onu_count != null) {
+        const total = Number(s.onu_count)
+        const online = s.online_count != null ? Number(s.online_count) : null
+        const offline = s.offline_count ?? (online != null ? Math.max(0, total - online) : '—')
+        return { total, online: online ?? '—', offline }
       }
     }
     return { total: '—', online: '—', offline: '—' }
@@ -115,12 +124,22 @@ export const OltConnectView: React.FC = () => {
 
   // Save Profile
   const handleSaveProfile = async () => {
-    if (!form.ip || !form.username) {
+    if (!form.ip.trim() || !form.username.trim()) {
       setProfileMsg({ text: 'IP address and Username are required.', ok: false })
       return
     }
     if (!editId && !form.password) {
-      setProfileMsg({ text: 'Password is required for new profiles.', ok: false })
+      setProfileMsg({ text: 'Password is required for new OLT profiles.', ok: false })
+      return
+    }
+    const sshPort = Number(form.ssh_port || '22')
+    const telnetPort = Number(form.telnet_port || '23')
+    if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) {
+      setProfileMsg({ text: 'SSH Port must be a number between 1 and 65535.', ok: false })
+      return
+    }
+    if (!Number.isInteger(telnetPort) || telnetPort < 1 || telnetPort > 65535) {
+      setProfileMsg({ text: 'Telnet Port must be a number between 1 and 65535.', ok: false })
       return
     }
     const payload = {
@@ -259,16 +278,19 @@ export const OltConnectView: React.FC = () => {
 
   // Poll Uplink
   const handlePollUplink = async (p: any) => {
+    setUplinkPollingId(p.id)
     setActionMsg({ text: `Fetching uplink statistics from ${p.name || p.ip}...`, ok: true, loading: true })
     try {
       const savedPorts = (p.uplink_ports || '').split(',').map((s: string) => s.trim()).filter(Boolean)
       const res = await apiPost('/api/olt/poll_uplink', { id: p.id, interfaces: savedPorts })
+      setUplinkPollingId(null)
       if (res.success !== false) {
         setActionMsg({ text: 'Uplink statistics polled successfully. See Uplink Traffic tab.', ok: true, loading: false })
       } else {
         setActionMsg({ text: `Uplink poll failed: ${res.error || 'Failed'}`, ok: false, loading: false })
       }
     } catch (e: any) {
+      setUplinkPollingId(null)
       setActionMsg({ text: `Request failed: ${e.message}`, ok: false, loading: false })
     }
   }
@@ -574,12 +596,14 @@ export const OltConnectView: React.FC = () => {
                     </td>
                     <td className="py-3 px-4 text-slate-300">{p.olt_model || 'V1600G1'}</td>
                     <td className="py-3 px-4 text-slate-400">{p.username || '-'}</td>
-                    <td className="py-3 px-4 text-slate-400">{p.uplink_ports || 'gigabitethernet 0/10'}</td>
-                    <td className="py-3 px-4 text-slate-300">
+                    <td className="py-3 px-4 text-slate-400 max-w-[160px] truncate" title={p.uplink_ports || 'gigabitethernet 0/10'}>
+                      {p.uplink_ports || 'gigabitethernet 0/10'}
+                    </td>
+                    <td className="py-3 px-4 text-slate-300 whitespace-nowrap">
                       {p.last_poll ? new Date(p.last_poll).toLocaleTimeString() : 'Never'}
                     </td>
                     <td className="py-3 px-4">
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${
                         p.last_status === 'ok'
                           ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
                           : p.last_status === 'never'
@@ -589,53 +613,60 @@ export const OltConnectView: React.FC = () => {
                         {(p.last_status || 'never').toUpperCase()}
                       </span>
                     </td>
-                    <td className="py-3 px-4 text-center">
-                      <div className="flex items-center justify-center gap-1.5 flex-wrap">
-                        <button
-                          onClick={() => handlePollOnu(p)}
-                          disabled={pollingId === p.id || configPollingId === p.id}
-                          className="px-2.5 py-1 rounded-lg text-xs font-bold bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-40 transition-all flex items-center gap-1"
-                        >
-                          {pollingId === p.id ? <RotateCw className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />}
-                          <span>{pollingId === p.id ? 'Polling...' : 'Get ONU Info'}</span>
-                        </button>
-                        <button
-                          onClick={() => handleViewOnus(p)}
-                          className="px-2 py-1 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
-                        >
-                          View ONUs
-                        </button>
-                        <button
-                          onClick={() => handlePollConfig(p)}
-                          disabled={pollingId === p.id || configPollingId === p.id}
-                          className="px-2 py-1 rounded-lg text-xs font-bold bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1 transition-all disabled:opacity-40"
-                          title="Poll running-config (PPPoE / Landline) and save to database"
-                        >
-                          {configPollingId === p.id ? <RotateCw className="w-3 h-3 animate-spin" /> : <FileText className="w-3 h-3" />}
-                          <span>{configPollingId === p.id ? 'Polling Config...' : 'Poll Config'}</span>
-                        </button>
-                        <button
-                          onClick={() => handlePollUplink(p)}
-                          disabled={pollingId === p.id || configPollingId === p.id}
-                          className="px-2 py-1 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
-                        >
-                          Uplink
-                        </button>
+                    <td className="py-3 px-4">
+                      <div className="flex items-center justify-center gap-2">
+                        <div className="grid grid-cols-2 gap-1.5 min-w-[232px]">
+                          <button
+                            onClick={() => handlePollOnu(p)}
+                            disabled={pollingId === p.id || configPollingId === p.id || uplinkPollingId === p.id}
+                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-40 transition-all inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                          >
+                            {pollingId === p.id ? <RotateCw className="w-3 h-3 animate-spin shrink-0" /> : <Play className="w-3 h-3 shrink-0" />}
+                            <span>{pollingId === p.id ? 'Polling...' : 'Get ONU Info'}</span>
+                          </button>
+                          <button
+                            onClick={() => handleViewOnus(p)}
+                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-all inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                          >
+                            <Eye className="w-3 h-3 text-cyan-400 shrink-0" />
+                            <span>View ONUs</span>
+                          </button>
+                          <button
+                            onClick={() => handlePollConfig(p)}
+                            disabled={pollingId === p.id || configPollingId === p.id || uplinkPollingId === p.id}
+                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 inline-flex items-center justify-center gap-1.5 transition-all disabled:opacity-40 whitespace-nowrap"
+                            title="Poll running-config (PPPoE / Landline) and save to database"
+                          >
+                            {configPollingId === p.id ? <RotateCw className="w-3 h-3 animate-spin shrink-0" /> : <FileText className="w-3 h-3 shrink-0" />}
+                            <span>{configPollingId === p.id ? 'Polling...' : 'Poll Config'}</span>
+                          </button>
+                          <button
+                            onClick={() => handlePollUplink(p)}
+                            disabled={pollingId === p.id || configPollingId === p.id || uplinkPollingId === p.id}
+                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 inline-flex items-center justify-center gap-1.5 transition-all disabled:opacity-40 whitespace-nowrap"
+                            title="Poll uplink interface traffic counters"
+                          >
+                            {uplinkPollingId === p.id ? <RotateCw className="w-3 h-3 animate-spin shrink-0" /> : <TrendingUp className="w-3 h-3 text-emerald-400 shrink-0" />}
+                            <span>{uplinkPollingId === p.id ? 'Polling...' : 'Uplink'}</span>
+                          </button>
+                        </div>
                         {isAdmin && (
-                          <>
+                          <div className="flex flex-col gap-1 pl-2 border-l border-slate-800/80">
                             <button
                               onClick={() => handleStartEditProfile(p)}
-                              className="p-1 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-slate-800"
+                              title="Edit OLT Profile"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-slate-800 transition-colors"
                             >
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
                             <button
                               onClick={() => handleDeleteProfile(p)}
-                              className="p-1 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800"
+                              title="Delete OLT Profile"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
-                          </>
+                          </div>
                         )}
                       </div>
                     </td>
@@ -853,34 +884,54 @@ export const OltConnectView: React.FC = () => {
                 <th className="py-3 px-4">Offline</th>
                 <th className="py-3 px-4">Method</th>
                 <th className="py-3 px-4">Status</th>
+                <th className="py-3 px-4">Error / Details</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
               {!pagedSessions.length ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-slate-500">No poll sessions recorded.</td>
+                  <td colSpan={9} className="py-8 text-center text-slate-500">No poll sessions recorded.</td>
                 </tr>
               ) : (
-                pagedSessions.map((s, idx) => (
-                  <tr key={idx} className="hover:bg-slate-800/30">
-                    <td className="py-2.5 px-4 text-slate-300">{new Date(s.poll_time).toLocaleString()}</td>
-                    <td className="py-2.5 px-4 text-cyan-400 font-bold">{s.olt_name || s.olt_ip || '—'}</td>
-                    <td className="py-2.5 px-4 text-slate-400">{s.duration != null ? `${s.duration}s` : '—'}</td>
-                    <td className="py-2.5 px-4 text-slate-200">{s.onu_count ?? '—'}</td>
-                    <td className="py-2.5 px-4 text-emerald-400">{s.online_count ?? '—'}</td>
-                    <td className="py-2.5 px-4 text-rose-400">{s.offline_count ?? '—'}</td>
-                    <td className="py-2.5 px-4 text-amber-400 uppercase">{s.method || '—'}</td>
-                    <td className="py-2.5 px-4">
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                        s.success === false
-                          ? 'bg-rose-500/10 text-rose-400 border-rose-500/30'
-                          : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                      }`}>
-                        {s.success === false ? 'FAILED' : 'OK'}
-                      </span>
-                    </td>
-                  </tr>
-                ))
+                pagedSessions.map((s, idx) => {
+                  const failed = isSessionFailed(s)
+                  const durationVal = s.duration_s ?? s.duration
+                  const totalVal = failed ? '—' : (s.onu_count ?? '—')
+                  const onlineVal = failed ? '—' : (s.online_count ?? '—')
+                  const offlineVal = failed
+                    ? '—'
+                    : (s.offline_count ?? (s.onu_count != null && s.online_count != null ? Math.max(0, Number(s.onu_count) - Number(s.online_count)) : '—'))
+
+                  return (
+                    <tr key={idx} className="hover:bg-slate-800/30">
+                      <td className="py-2.5 px-4 text-slate-300 whitespace-nowrap">{new Date(s.poll_time).toLocaleString()}</td>
+                      <td className="py-2.5 px-4 text-cyan-400 font-bold">{s.olt_name || s.olt_ip || '—'}</td>
+                      <td className="py-2.5 px-4 text-slate-400">{durationVal != null ? `${durationVal}s` : '—'}</td>
+                      <td className="py-2.5 px-4 text-slate-200">{totalVal}</td>
+                      <td className="py-2.5 px-4 text-emerald-400">{onlineVal}</td>
+                      <td className="py-2.5 px-4 text-rose-400">{offlineVal}</td>
+                      <td className="py-2.5 px-4 text-amber-400 uppercase">{s.method || '—'}</td>
+                      <td className="py-2.5 px-4">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${
+                          failed
+                            ? 'bg-rose-500/10 text-rose-400 border-rose-500/30'
+                            : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                        }`}>
+                          {failed ? 'FAILED' : 'OK'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 max-w-[260px]">
+                        {failed ? (
+                          <span className="text-rose-400 text-[11px] break-words" title={s.error || 'Poll failed'}>
+                            {s.error || 'Poll failed — no data received from OLT'}
+                          </span>
+                        ) : (
+                          <span className="text-slate-500 text-[11px]">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })
               )}
             </tbody>
           </table>

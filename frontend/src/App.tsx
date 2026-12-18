@@ -11,6 +11,7 @@ import { AlertsView } from './views/AlertsView'
 import { OltConnectView } from './views/OltConnectView'
 import { UplinkTrafficView } from './views/UplinkTrafficView'
 import { OntLookupView } from './views/OntLookupView'
+import { NetworkMapView } from './views/NetworkMapView'
 import { LogsView } from './views/LogsView'
 import { UsersView } from './views/UsersView'
 import { RestartModal } from './components/layout/RestartModal'
@@ -18,7 +19,7 @@ import { ShutdownModal } from './components/layout/ShutdownModal'
 import { RadioTower } from 'lucide-react'
 
 export const App: React.FC = () => {
-  const { isAuthenticated, loading, visibleTabs, isAdmin } = useAuth()
+  const { username, isAuthenticated, loading, visibleTabs, isAdmin } = useAuth()
 
   const [currentTab, setCurrentTab] = useState<string>(() => {
     return localStorage.getItem('snoc_active_tab') || 'dashboard'
@@ -79,7 +80,9 @@ export const App: React.FC = () => {
       case 'uplink':
         return <UplinkTrafficView />
       case 'ont':
-        return <OntLookupView />
+        return <OntLookupView key={username} username={username} />
+      case 'network_map':
+        return <NetworkMapView isAdmin={isAdmin} />
       case 'logs':
         return <LogsView />
       case 'users':

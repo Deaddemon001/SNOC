@@ -11,6 +11,7 @@ export const ALL_TABS = [
   { id: 'olt', label: 'OLT Connect', icon: 'Server' },
   { id: 'uplink', label: 'Uplink Traffic', icon: 'TrendingUp' },
   { id: 'ont', label: 'ONT Lookup', icon: 'Search' },
+  { id: 'network_map', label: 'Network Map', icon: 'Network' },
   { id: 'logs', label: 'System Logs', icon: 'Terminal' },
   { id: 'users', label: 'User Admin', icon: 'Users' }
 ]
@@ -24,6 +25,7 @@ export const SETTINGS_TAB_OPTIONS = [
   { id: 'olt', label: 'OLT Connect' },
   { id: 'uplink', label: 'Uplink Traffic' },
   { id: 'ont', label: 'ONT Lookup' },
+  { id: 'network_map', label: 'Network Map' },
   { id: 'logs', label: 'System Logs' }
 ]
 

@@ -32,6 +32,13 @@ import { StatusMessage } from '../components/shared/StatusMessage'
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, Tooltip, Legend)
 
+type PendingSender = {
+  source_ip: string
+  hostname: string
+  first_seen: string
+  last_seen: string
+}
+
 export const SyslogView: React.FC = () => {
   const { isAdmin } = useAuth()
   const { theme } = useTheme()
@@ -41,6 +48,9 @@ export const SyslogView: React.FC = () => {
   const [severity, setSeverity] = useState<any[]>([])
   const [events, setEvents] = useState<any[]>([])
   const [allSyslog, setAllSyslog] = useState<any[]>([])
+  const [pendingSenders, setPendingSenders] = useState<PendingSender[]>([])
+  const [senderBusy, setSenderBusy] = useState<string | null>(null)
+  const [pendingError, setPendingError] = useState(false)
 
   const [oltFilter, setOltFilter] = useState('')
   const [offset, setOffset] = useState(0)
@@ -83,6 +93,33 @@ export const SyslogView: React.FC = () => {
   }, [offset, limit, oltFilter])
 
   usePolling(loadAll, 10000)
+
+  const loadPending = async () => {
+    if (!isAdmin) return
+    try {
+      setPendingSenders(await apiFetch<PendingSender[]>('/api/syslog/pending-senders'))
+      setPendingError(false)
+    } catch {
+      setPendingError(true)
+    }
+  }
+  usePolling(loadPending, 10000)
+
+  const reviewSender = async (sender: PendingSender, action: 'accept' | 'deny') => {
+    if (!confirm(`${action === 'accept' ? 'Accept' : 'Deny'} ${sender.source_ip} reporting as "${sender.hostname}"?`)) return
+    setSenderBusy(JSON.stringify([sender.source_ip, sender.hostname]))
+    try {
+      await apiPost('/api/syslog/pending-senders', {
+        source_ip: sender.source_ip, hostname: sender.hostname, action
+      })
+      await Promise.all([loadPending(), loadAll()])
+      flash(action === 'accept' ? 'Sender accepted.' : 'Sender denied.')
+    } catch (error: any) {
+      flash(error.message, false)
+    } finally {
+      setSenderBusy(null)
+    }
+  }
 
   // Real-time device status calculation matching legacy logic & backend status
   const getDeviceStatus = (status?: string | null, lastSeen?: string | null) => {
@@ -232,6 +269,38 @@ export const SyslogView: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {isAdmin && (
+        <section aria-labelledby="pending-syslog-heading" className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
+          <h2 id="pending-syslog-heading" className="font-bold text-slate-100">
+            Pending Syslog Senders <span role="status" className="ml-2 rounded-full bg-slate-800 px-2 py-0.5 text-xs text-slate-200">{pendingSenders.length}</span>
+          </h2>
+          {pendingError && <p className="mt-2 text-sm text-rose-400">Sender approvals are temporarily unavailable.</p>}
+          {!pendingError && pendingSenders.length === 0 && <p className="mt-2 text-sm text-slate-400">No senders awaiting review.</p>}
+          {pendingSenders.length > 0 && (
+            <ul className="mt-3 max-h-72 divide-y divide-slate-700 overflow-y-auto">
+              {pendingSenders.map(sender => {
+                const key = JSON.stringify([sender.source_ip, sender.hostname])
+                return (
+                  <li key={key} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                    <div className="min-w-0 break-all text-sm text-slate-100">
+                      <strong>{sender.source_ip}</strong> · {sender.hostname}
+                      <p className="text-xs text-slate-400">
+                        First seen {new Date(sender.first_seen).toLocaleString()} · Last seen {new Date(sender.last_seen).toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="flex gap-2 text-sm">
+                      <button type="button" disabled={senderBusy !== null || pendingError} onClick={() => reviewSender(sender, 'accept')}
+                        className="rounded-lg border border-emerald-500/40 px-3 py-1 text-emerald-400">Accept</button>
+                      <button type="button" disabled={senderBusy !== null || pendingError} onClick={() => reviewSender(sender, 'deny')}
+                        className="rounded-lg border border-rose-500/40 px-3 py-1 text-rose-400">Deny</button>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </section>
+      )}
       {/* ── TOP DEVICE GRID PANEL ────────────────────────────────────── */}
       <div className="p-5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

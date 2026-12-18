@@ -1,12 +1,14 @@
 import React, { useState, useEffect } from 'react'
-import { HardDrive, Download, Trash2, ChevronDown, ChevronUp, Plus, Search, Filter } from 'lucide-react'
-import { apiFetch, apiPost } from '../api'
+import { HardDrive, Download, Trash2, ChevronDown, ChevronUp, RotateCw } from 'lucide-react'
+import { API, apiFetch, apiPost } from '../api'
 import { useAuth } from '../context/AuthContext'
+import { useTheme } from '../context/ThemeContext'
 import { usePolling } from '../hooks/usePolling'
 import { StatusMessage } from '../components/shared/StatusMessage'
 
 export const TftpBackupsView: React.FC = () => {
   const { isAdmin } = useAuth()
+  const { theme } = useTheme()
 
   const [stats, setStats] = useState<any>({})
   const [config, setConfig] = useState<{ tftp_dir?: string; tftp_enabled?: boolean; tftp_port?: number }>({
@@ -26,6 +28,8 @@ export const TftpBackupsView: React.FC = () => {
 
   const [cfgMsg, setCfgMsg] = useState({ text: '', ok: false })
   const [mapMsg, setMapMsg] = useState({ text: '', ok: false })
+  const [dlMsg, setDlMsg] = useState({ text: '', ok: false })
+  const [downloadingId, setDownloadingId] = useState<number | null>(null)
 
   const loadData = async () => {
     try {
@@ -56,9 +60,17 @@ export const TftpBackupsView: React.FC = () => {
   }, [])
 
   const saveConfig = async () => {
+    if (!config.tftp_dir?.trim()) {
+      setCfgMsg({ text: 'Backup storage directory path is required.', ok: false })
+      return
+    }
     try {
-      const r = await apiPost('/api/tftp/config', config)
-      setCfgMsg({ text: r.message || 'Settings saved.', ok: r.success !== false })
+      const r = await apiPost('/api/tftp/config', {
+        ...config,
+        backup_dir: config.tftp_dir.trim(),
+        enabled: config.tftp_enabled !== false
+      })
+      setCfgMsg({ text: r.message || (r.success ? 'Settings saved.' : (r.error || 'Save failed')), ok: r.success !== false })
     } catch (e: any) {
       setCfgMsg({ text: e.message || 'Save failed', ok: false })
     }
@@ -104,6 +116,39 @@ export const TftpBackupsView: React.FC = () => {
       loadData()
     } catch (e: any) {
       alert(e.message)
+    }
+  }
+
+  const handleDownloadFile = async (f: any) => {
+    setDownloadingId(f.id)
+    setDlMsg({ text: '', ok: false })
+    try {
+      const res = await fetch(`${API}/api/tftp/download/${f.id}`, { credentials: 'include' })
+      if (!res.ok) {
+        let errMsg = `Download failed (HTTP ${res.status})`
+        try {
+          const errJson = await res.json()
+          if (errJson && errJson.error) errMsg = errJson.error
+        } catch (_) {}
+        setDlMsg({ text: errMsg, ok: false })
+        return
+      }
+      const blob = await res.blob()
+      const disp = res.headers.get('Content-Disposition') || ''
+      const nameMatch = disp.match(/filename\*?=(?:UTF-8'')?["']?([^"';\n]+)["']?/i)
+      const filename = nameMatch ? decodeURIComponent(nameMatch[1]) : (f.stored_name || f.filename || `backup_${f.id}`)
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (e: any) {
+      setDlMsg({ text: e?.message || 'Download failed', ok: false })
+    } finally {
+      setDownloadingId(null)
     }
   }
 
@@ -211,15 +256,15 @@ export const TftpBackupsView: React.FC = () => {
               files.slice(0, 5).map(f => (
                 <div
                   key={f.id}
-                  className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center justify-between font-mono text-xs"
+                  className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center justify-between gap-3 font-mono text-xs"
                 >
-                  <div className="space-y-0.5">
-                    <div className="text-cyan-400 font-bold">{f.filename}</div>
-                    <div className="text-[10px] text-slate-500">
+                  <div className="space-y-0.5 min-w-0 flex-1">
+                    <div className="text-cyan-400 font-bold truncate" title={f.filename}>{f.filename}</div>
+                    <div className="text-[10px] text-slate-500 truncate">
                       {f.olt_name || f.source_ip} &bull; {new Date(f.timestamp).toLocaleTimeString()}
                     </div>
                   </div>
-                  <span className="text-amber-400 font-bold">{formatBytes(f.file_size)}</span>
+                  <span className="text-amber-400 font-bold shrink-0">{formatBytes(f.file_size)}</span>
                 </div>
               ))
             )}
@@ -357,59 +402,85 @@ export const TftpBackupsView: React.FC = () => {
           </div>
         </div>
 
+        <StatusMessage msg={dlMsg.text} ok={dlMsg.ok} />
+
         <div className="overflow-x-auto border border-slate-800 rounded-xl">
           <table className="w-full text-left text-xs font-mono">
             <thead className="bg-slate-950 border-b border-slate-800 text-[10px] uppercase text-slate-400">
               <tr>
-                <th className="py-3 px-4">#</th>
-                <th className="py-3 px-4">Timestamp</th>
-                <th className="py-3 px-4">OLT</th>
-                <th className="py-3 px-4">Source IP</th>
-                <th className="py-3 px-4">Filename</th>
-                <th className="py-3 px-4">Stored As</th>
-                <th className="py-3 px-4">Size</th>
-                <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4 text-center">Actions</th>
+                <th className="py-3 px-3 whitespace-nowrap">#</th>
+                <th className="py-3 px-3 whitespace-nowrap">Timestamp</th>
+                <th className="py-3 px-3 whitespace-nowrap">OLT</th>
+                <th className="py-3 px-3 whitespace-nowrap">Source IP</th>
+                <th className="py-3 px-3">File / Archive</th>
+                <th className="py-3 px-3 whitespace-nowrap">Size</th>
+                <th className="py-3 px-3 whitespace-nowrap">Status</th>
+                <th className={`py-3 px-3 text-center whitespace-nowrap sticky right-0 z-10 border-l border-slate-800 ${
+                  theme === 'dark' ? 'bg-slate-950' : 'bg-[#dce4eb]'
+                }`}>
+                  Actions
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
               {!filteredFiles.length ? (
                 <tr>
-                  <td colSpan={9} className="py-8 text-center text-slate-500">No backup files matching query.</td>
+                  <td colSpan={8} className="py-8 text-center text-slate-500">No backup files matching query.</td>
                 </tr>
               ) : (
                 filteredFiles.map(f => (
                   <tr key={f.id} className="hover:bg-slate-800/30 transition-colors">
-                    <td className="py-2.5 px-4 text-slate-500">{f.id}</td>
-                    <td className="py-2.5 px-4 text-slate-300">{new Date(f.timestamp).toLocaleString()}</td>
-                    <td className="py-2.5 px-4 text-cyan-400 font-bold">{f.olt_name || f.source_ip || '?'}</td>
-                    <td className="py-2.5 px-4 text-slate-400">{f.source_ip || '-'}</td>
-                    <td className="py-2.5 px-4 text-emerald-400">{f.filename || '-'}</td>
-                    <td className="py-2.5 px-4 text-slate-400">{f.stored_name || '-'}</td>
-                    <td className="py-2.5 px-4 text-amber-400 font-bold">{formatBytes(f.file_size)}</td>
-                    <td className="py-2.5 px-4">
+                    <td className="py-2.5 px-3 text-slate-500 whitespace-nowrap">{f.id}</td>
+                    <td className="py-2.5 px-3 text-slate-300 whitespace-nowrap">{new Date(f.timestamp).toLocaleString()}</td>
+                    <td className="py-2.5 px-3 text-cyan-400 font-bold max-w-[130px] truncate" title={f.olt_name || f.source_ip || '?'}>
+                      {f.olt_name || f.source_ip || '?'}
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-400 whitespace-nowrap">{f.source_ip || '-'}</td>
+                    <td className="py-2.5 px-3 max-w-[220px]">
+                      <div className="text-emerald-400 font-semibold truncate" title={f.filename || ''}>
+                        {f.filename || '-'}
+                      </div>
+                      <div className="text-[10px] text-slate-500 truncate" title={f.stored_name || ''}>
+                        {f.stored_name || '-'}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 text-amber-400 font-bold whitespace-nowrap">{formatBytes(f.file_size)}</td>
+                    <td className="py-2.5 px-3 whitespace-nowrap">
                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
                         f.status === 'ok' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' : 'bg-rose-500/10 text-rose-400 border-rose-500/30'
                       }`}>
                         {f.status ? f.status.toUpperCase() : 'OK'}
                       </span>
                     </td>
-                    <td className="py-2.5 px-4 text-center">
+                    <td className={`py-2.5 px-3 text-center whitespace-nowrap sticky right-0 z-10 border-l border-slate-800/80 backdrop-blur-sm ${
+                      theme === 'dark' ? 'bg-slate-900/95' : 'bg-[#f2f5f7]/95'
+                    }`}>
                       <div className="flex items-center justify-center gap-1.5">
                         {f.status === 'ok' && (
-                          <a
-                            href={`/api/tftp/download/${f.id}`}
-                            className="px-2 py-1 rounded bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 text-[10px] flex items-center gap-1"
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadFile(f)}
+                            disabled={downloadingId === f.id}
+                            title={`Download ${f.stored_name || f.filename || 'backup'}`}
+                            className="px-2.5 py-1 rounded bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 text-[10px] font-bold inline-flex items-center gap-1 disabled:opacity-50 transition-colors"
                           >
-                            <Download className="w-3 h-3" /> DL
-                          </a>
+                            {downloadingId === f.id ? (
+                              <RotateCw className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Download className="w-3 h-3" />
+                            )}
+                            <span>DL</span>
+                          </button>
                         )}
                         {isAdmin && (
                           <button
+                            type="button"
                             onClick={() => deleteFile(f)}
-                            className="px-2 py-1 rounded bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 text-[10px]"
+                            title="Delete backup"
+                            className="px-2 py-1 rounded bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 text-[10px] font-bold inline-flex items-center gap-1 transition-colors"
                           >
-                            Del
+                            <Trash2 className="w-3 h-3" />
+                            <span>Del</span>
                           </button>
                         )}
                       </div>

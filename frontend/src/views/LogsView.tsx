@@ -96,6 +96,9 @@ export const LogsView: React.FC = () => {
           <div>
             <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
               <span>System Runtime Logs</span>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/30">
+                50 MB Max / File
+              </span>
             </h2>
             <p className="text-xs font-mono text-slate-400">Live process streams &amp; telemetry inspector</p>
           </div>
@@ -107,11 +110,18 @@ export const LogsView: React.FC = () => {
             onChange={e => setSelectedFile(e.target.value)}
             className="px-3 py-1.5 text-xs font-mono bg-slate-950 border border-slate-800 rounded-lg text-cyan-300 focus:outline-none focus:border-cyan-500"
           >
-            {logFiles.map(f => (
-              <option key={f.name} value={f.name}>
-                {f.name} {f.size ? `(${Math.round(f.size / 1024)} KB)` : ''}
-              </option>
-            ))}
+            {logFiles.map(f => {
+              const sizeLabel = f.size != null
+                ? f.size >= 1024 * 1024
+                  ? ` (${(f.size / (1024 * 1024)).toFixed(1)} MB)`
+                  : ` (${Math.max(1, Math.round(f.size / 1024))} KB)`
+                : ''
+              return (
+                <option key={f.name} value={f.name}>
+                  {f.name}{sizeLabel}
+                </option>
+              )
+            })}
           </select>
 
           <select
